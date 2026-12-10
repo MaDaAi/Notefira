@@ -23,7 +23,7 @@ palmGuard.onStylusSeen = () => {
   if (!settingsStore.get().stylusSeen) void updateSettings({ stylusSeen: true });
 };
 import { drawItem, renderPage, onImageLoaded, onPdfLoaded, paintPencil, pencilToneLayers, strokePencilLine, strokeDashedLine, dashedLinePath, dashedLineWidth, drawInkLine, inkLinePath } from "../engine/render";
-import { liveOutline, outlineToSvgPath, strokeCenterline, inkLinePoints, variableInkPolygons, polygonsToSvgPath, smoothCapture } from "../engine/strokes";
+import { liveOutline, outlineToSvgPath, strokeCenterline, inkLinePoints, variableInkPolygons, polygonsToSvgPath, smoothCapture, fitStroke } from "../engine/strokes";
 import {
   eraseStrokePart,
   eraseStrokeExact,
@@ -694,12 +694,12 @@ export class ViewportController {
         }
         ctx.restore();
       } else if (a.pen === "ballpoint" && a.pts.length) {
-        drawInkLine(ctx, inkLinePath(inkLinePoints(smoothCapture(a.pts, this.zoom), a.width, a.stabilization)), a.color, a.width);
+        drawInkLine(ctx, inkLinePath(inkLinePoints(fitStroke(a.pts, this.zoom), a.width, a.stabilization)), a.color, a.width);
       } else if ((a.pen === "fountain" || a.pen === "brush") && a.pts.length) {
         ctx.fillStyle = a.color;
-        ctx.fill(new Path2D(polygonsToSvgPath(variableInkPolygons({ pen: a.pen, width: a.width, pts: smoothCapture(a.pts, this.zoom), stabilization: a.stabilization }, usePressure))));
+        ctx.fill(new Path2D(polygonsToSvgPath(variableInkPolygons({ pen: a.pen, width: a.width, pts: fitStroke(a.pts, this.zoom), stabilization: a.stabilization }, usePressure))));
       } else if (a.pts.length) {
-        const pts = smoothCapture(a.pts, this.zoom);
+        const pts = fitStroke(a.pts, this.zoom);
         const outline = new Path2D(outlineToSvgPath(liveOutline(a.pen, a.width, pts, usePressure, a.stabilization)));
         if (a.pen === "pencil") paintPencil(ctx, outline, pencilToneLayers(strokeCenterline(a.pen, a.width, pts, usePressure, a.stabilization, false)), a.color, a.width);
         else {
@@ -1457,7 +1457,9 @@ export class ViewportController {
         else {
           // freehand ink keeps the jitter-free path you saw while writing (screen-scale smoothing)
           const freehand = !a.snap && !a.straight;
-          const pts = freehand ? smoothCapture(a.pts, this.zoom).map(round2) : a.pts;
+          // pens drawn as a curve get the fitted path; straight-segment ones (highlighter, dashes) the smoothed one
+          const curved = a.pen !== "highlighter" && !a.dash;
+          const pts = freehand ? (curved ? fitStroke(a.pts, this.zoom) : smoothCapture(a.pts, this.zoom)).map(round2) : a.pts;
           stroke = { id: uid(), kind: "stroke", pen: a.pen, color: a.color, width: a.width, stabilization: a.stabilization, opacity: a.opacity, pts, t0: a.t0, t1: Date.now(), ...(a.snap || a.straight ? { shape: true } : {}), ...(a.dash ? { dash: a.dash } : {}) };
         }
         if ((a.straight || a.snap) && !a.shape && stroke.pts.length >= 6) {

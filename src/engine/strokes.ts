@@ -116,6 +116,65 @@ export function smoothCapture(pts: number[], zoom: number, sigmaPx = 2.4): numbe
 }
 
 /**
+ * Keep only the points needed to describe the stroke within `tol` page units
+ * (Ramer–Douglas–Peucker), also keeping points where pressure departs from a straight
+ * blend by more than `ptol`. Pens draw a smooth curve through the kept points (see
+ * curveFill), so pixel steps and small kinks disappear instead of becoming visible
+ * corners when the page is zoomed in later.
+ */
+export function simplifyStroke(pts: number[], tol: number, ptol = 0.06): number[] {
+  const n = pts.length / 3;
+  if (n < 3 || !(tol > 0)) return pts;
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const stack: [number, number][] = [[0, n - 1]];
+  const t2 = tol * tol;
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    const ax = pts[a * 3],
+      ay = pts[a * 3 + 1],
+      ap = pts[a * 3 + 2];
+    const dx = pts[b * 3] - ax,
+      dy = pts[b * 3 + 1] - ay,
+      dp = pts[b * 3 + 2] - ap;
+    const L2 = dx * dx + dy * dy;
+    let worst = 0,
+      wi = -1;
+    for (let i = a + 1; i < b; i++) {
+      const px = pts[i * 3] - ax,
+        py = pts[i * 3 + 1] - ay;
+      const u = L2 > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / L2)) : 0;
+      const qx = px - u * dx,
+        qy = py - u * dy;
+      // position error, and pressure error measured on the same scale as tol
+      const pe = (pts[i * 3 + 2] - (ap + dp * (b - a ? (i - a) / (b - a) : 0))) / ptol;
+      const e = Math.max((qx * qx + qy * qy) / t2, pe * pe);
+      if (e > worst) {
+        worst = e;
+        wi = i;
+      }
+    }
+    if (worst > 1 && wi > 0) {
+      keep[wi] = 1;
+      stack.push([a, wi], [wi, b]);
+    }
+  }
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]);
+  return out;
+}
+
+/**
+ * Freehand pen input to stored stroke points: remove screen-pixel jitter, then fit, both
+ * measured at the zoom the stroke is written at. Writing zoomed out then still gives one
+ * clean, continuous line when the page is viewed zoomed in.
+ */
+export function fitStroke(pts: number[], zoom: number): number[] {
+  if (!(zoom > 0)) return pts;
+  return simplifyStroke(smoothCapture(pts, zoom), 0.5 / zoom);
+}
+
+/**
  * perfect-freehand joins consecutive samples with straight lines. When samples are far
  * apart (fast writing, or browsers such as iPad Safari that report fewer Apple Pencil
  * positions), that shows as straight segments joined at corners. Fill any gap longer
