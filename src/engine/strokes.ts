@@ -75,6 +75,47 @@ export function strokeInput(pts: number[], width: number, usePressure = true): n
 }
 
 /**
+ * Remove pointer jitter, measured in screen pixels at the zoom the stroke is written at.
+ *
+ * Pen and finger positions wobble by about a screen pixel, a fixed amount on screen.
+ * Ink width is fixed on the page, so when zoomed out that wobble becomes large next to
+ * the line and writing looks jagged; zoomed in it is invisible. Each point is replaced by
+ * a Gaussian-weighted average of its neighbours along the path, within `sigmaPx` screen
+ * pixels: centred (no lag behind the pen), endpoints kept, and the window shrinks near
+ * the ends so strokes keep their length. Letter shapes, a few to many pixels across, are
+ * unchanged. `zoom` is CSS pixels per page unit. Returns a new flat [x, y, p, ...] array.
+ */
+export function smoothCapture(pts: number[], zoom: number, sigmaPx = 2.4): number[] {
+  const n = pts.length / 3;
+  if (n < 3 || !(zoom > 0)) return pts;
+  const sigma = sigmaPx / zoom;
+  const s = new Float64Array(n);
+  for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 1] - pts[i * 3 - 2]);
+  const L = s[n - 1];
+  const out = pts.slice();
+  let lo = 0;
+  for (let i = 1; i < n - 1; i++) {
+    const sg = Math.min(sigma, s[i] / 2, (L - s[i]) / 2);
+    if (!(sg > 1e-6)) continue;
+    const reach = sg * 3;
+    while (lo < i && s[lo] < s[i] - reach) lo++;
+    let wx = 0,
+      wy = 0,
+      w = 0;
+    for (let j = lo; j < n && s[j] <= s[i] + reach; j++) {
+      const d = (s[j] - s[i]) / sg;
+      const k = Math.exp(-0.5 * d * d);
+      wx += pts[j * 3] * k;
+      wy += pts[j * 3 + 1] * k;
+      w += k;
+    }
+    out[i * 3] = wx / w;
+    out[i * 3 + 1] = wy / w;
+  }
+  return out;
+}
+
+/**
  * perfect-freehand joins consecutive samples with straight lines. When samples are far
  * apart (fast writing, or browsers such as iPad Safari that report fewer Apple Pencil
  * positions), that shows as straight segments joined at corners. Fill any gap longer

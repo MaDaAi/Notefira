@@ -278,21 +278,46 @@ function cachedPencilLayers(s: Stroke, usePressure: boolean) {
 }
 
 /** Path through ball pen ink points (flat x, y, pressure triplets). */
+/**
+ * Ink line through the points as one smooth curve: quadratic segments through the
+ * midpoints between samples, with each sample as the control point. Unlike straight
+ * segments this leaves no small corners where samples are spaced apart.
+ */
 export function inkLinePath(flat: number[]): Path2D {
   const p = new Path2D();
-  if (!flat.length) return p;
+  const n = flat.length / 3;
+  if (!n) return p;
   p.moveTo(flat[0], flat[1]);
-  if (flat.length === 3) p.lineTo(flat[0] + 0.01, flat[1]);
-  for (let i = 3; i < flat.length; i += 3) p.lineTo(flat[i], flat[i + 1]);
+  if (n === 1) {
+    p.lineTo(flat[0] + 0.01, flat[1]);
+    return p;
+  }
+  if (n === 2) {
+    p.lineTo(flat[3], flat[4]);
+    return p;
+  }
+  p.lineTo((flat[0] + flat[3]) / 2, (flat[1] + flat[4]) / 2);
+  for (let i = 1; i < n - 1; i++) {
+    const x = flat[i * 3],
+      y = flat[i * 3 + 1];
+    p.quadraticCurveTo(x, y, (x + flat[i * 3 + 3]) / 2, (y + flat[i * 3 + 4]) / 2);
+  }
+  p.lineTo(flat[(n - 1) * 3], flat[(n - 1) * 3 + 1]);
   return p;
 }
+
+/** Thinnest ink line on screen, in device pixels: thinner lines turn faint and broken. */
+const MIN_INK_DEVICE_PX = 1.4;
 
 /** Draw a ball pen ink line (shared by live drawing and saved strokes so they match). */
 export function drawInkLine(ctx: CanvasRenderingContext2D, path: Path2D, color: string, width: number, alpha = 1) {
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.strokeStyle = color;
-  ctx.lineWidth = inkLineWidth(width);
+  // zoomed far out, keep the line at least MIN_INK_DEVICE_PX wide so it stays solid
+  const m = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
+  const scale = m ? Math.hypot(m.a, m.b) : 0;
+  ctx.lineWidth = scale > 0 ? Math.max(inkLineWidth(width), MIN_INK_DEVICE_PX / scale) : inkLineWidth(width);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.stroke(path);

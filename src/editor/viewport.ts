@@ -23,7 +23,7 @@ palmGuard.onStylusSeen = () => {
   if (!settingsStore.get().stylusSeen) void updateSettings({ stylusSeen: true });
 };
 import { drawItem, renderPage, onImageLoaded, onPdfLoaded, paintPencil, pencilToneLayers, strokePencilLine, strokeDashedLine, dashedLinePath, dashedLineWidth, drawInkLine, inkLinePath } from "../engine/render";
-import { liveOutline, outlineToSvgPath, strokeCenterline, inkLinePoints, variableInkPolygons, polygonsToSvgPath } from "../engine/strokes";
+import { liveOutline, outlineToSvgPath, strokeCenterline, inkLinePoints, variableInkPolygons, polygonsToSvgPath, smoothCapture } from "../engine/strokes";
 import {
   eraseStrokePart,
   eraseStrokeExact,
@@ -672,17 +672,18 @@ export class ViewportController {
       if (a.shape) drawItem(ctx, a.shape, { usePressure });
       else if (a.dash && a.pts.length) {
         const shapeLike = !!(a.snap || a.straight);
-        strokeDashedLine(ctx, dashedLinePath(a.pts, shapeLike, false, a.width), a.color, dashedLineWidth({ width: a.width, shape: shapeLike }), a.dash);
+        strokeDashedLine(ctx, dashedLinePath(shapeLike ? a.pts : smoothCapture(a.pts, this.zoom), shapeLike, false, a.width), a.color, dashedLineWidth({ width: a.width, shape: shapeLike }), a.dash);
       } else if (a.pen === "highlighter" || a.snap || a.straight) {
         ctx.save();
         if (a.pen === "highlighter") {
           ctx.globalAlpha = 0.38;
           ctx.globalCompositeOperation = "multiply";
         }
+        const lp = a.snap || a.straight ? a.pts : smoothCapture(a.pts, this.zoom); // same path that will be saved
         const line = new Path2D();
-        line.moveTo(a.pts[0], a.pts[1]);
-        for (let i = 3; i < a.pts.length; i += 3) line.lineTo(a.pts[i], a.pts[i + 1]);
-        if (a.pts.length === 3) line.lineTo(a.pts[0] + 0.01, a.pts[1]);
+        line.moveTo(lp[0], lp[1]);
+        for (let i = 3; i < lp.length; i += 3) line.lineTo(lp[i], lp[i + 1]);
+        if (lp.length === 3) line.lineTo(lp[0] + 0.01, lp[1]);
         if (a.pen === "pencil") strokePencilLine(ctx, line, a.color, a.width);
         else {
           ctx.strokeStyle = a.color;
@@ -693,13 +694,14 @@ export class ViewportController {
         }
         ctx.restore();
       } else if (a.pen === "ballpoint" && a.pts.length) {
-        drawInkLine(ctx, inkLinePath(inkLinePoints(a.pts, a.width, a.stabilization)), a.color, a.width);
+        drawInkLine(ctx, inkLinePath(inkLinePoints(smoothCapture(a.pts, this.zoom), a.width, a.stabilization)), a.color, a.width);
       } else if ((a.pen === "fountain" || a.pen === "brush") && a.pts.length) {
         ctx.fillStyle = a.color;
-        ctx.fill(new Path2D(polygonsToSvgPath(variableInkPolygons({ pen: a.pen, width: a.width, pts: a.pts, stabilization: a.stabilization }, usePressure))));
+        ctx.fill(new Path2D(polygonsToSvgPath(variableInkPolygons({ pen: a.pen, width: a.width, pts: smoothCapture(a.pts, this.zoom), stabilization: a.stabilization }, usePressure))));
       } else if (a.pts.length) {
-        const outline = new Path2D(outlineToSvgPath(liveOutline(a.pen, a.width, a.pts, usePressure, a.stabilization)));
-        if (a.pen === "pencil") paintPencil(ctx, outline, pencilToneLayers(strokeCenterline(a.pen, a.width, a.pts, usePressure, a.stabilization, false)), a.color, a.width);
+        const pts = smoothCapture(a.pts, this.zoom);
+        const outline = new Path2D(outlineToSvgPath(liveOutline(a.pen, a.width, pts, usePressure, a.stabilization)));
+        if (a.pen === "pencil") paintPencil(ctx, outline, pencilToneLayers(strokeCenterline(a.pen, a.width, pts, usePressure, a.stabilization, false)), a.color, a.width);
         else {
           ctx.fillStyle = a.color;
           ctx.fill(outline);
@@ -1452,7 +1454,12 @@ export class ViewportController {
         }
         let stroke: Stroke;
         if (a.shape) stroke = { ...a.shape, t1: Date.now() };
-        else stroke = { id: uid(), kind: "stroke", pen: a.pen, color: a.color, width: a.width, stabilization: a.stabilization, opacity: a.opacity, pts: a.pts, t0: a.t0, t1: Date.now(), ...(a.snap || a.straight ? { shape: true } : {}), ...(a.dash ? { dash: a.dash } : {}) };
+        else {
+          // freehand ink keeps the jitter-free path you saw while writing (screen-scale smoothing)
+          const freehand = !a.snap && !a.straight;
+          const pts = freehand ? smoothCapture(a.pts, this.zoom).map(round2) : a.pts;
+          stroke = { id: uid(), kind: "stroke", pen: a.pen, color: a.color, width: a.width, stabilization: a.stabilization, opacity: a.opacity, pts, t0: a.t0, t1: Date.now(), ...(a.snap || a.straight ? { shape: true } : {}), ...(a.dash ? { dash: a.dash } : {}) };
+        }
         if ((a.straight || a.snap) && !a.shape && stroke.pts.length >= 6) {
           const n = stroke.pts.length;
           stroke.pts = [stroke.pts[0], stroke.pts[1], 0.5, stroke.pts[n - 3], stroke.pts[n - 2], 0.5];
