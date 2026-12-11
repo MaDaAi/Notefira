@@ -1227,6 +1227,9 @@
 .lib-star.on:focus-visible {
   opacity: 1;
 }
+.lib-cover-wrap:has(.nb-card.page) .lib-star.on {
+  opacity: 1;
+}
 @media (hover: none) {
   .lib-star.on {
     opacity: 0;

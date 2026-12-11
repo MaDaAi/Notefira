@@ -98,18 +98,14 @@ export function DocCover({ doc }: { doc: Doc }) {
   return <CoverArt cover={doc.cover} title={doc.title} />;
 }
 
-/** Library card: the notebook's cover (colour and pattern, photo, or its first page), with a ribbon when it's a favourite. */
+/** Library card: the notebook's cover (colour and pattern, photo, or its whole first page). Favourite covers get a ribbon;
+ *  a first-page cover keeps the gold star instead, since a ribbon could float off a landscape page. */
 export function NotebookCover({ doc }: { doc: Doc }) {
   return (
     <div className={"nb-card" + (doc.cover.type === "page" ? " page" : "")}>
-      {doc.cover.type === "page" ? (
-        <div className="nb-cover">
-          <FirstPageThumb doc={doc} fill />
-        </div>
-      ) : (
-        <CoverArt cover={doc.cover} title={doc.title} />
-      )}
-      {doc.favorite && <span className="nb-ribbon" />}
+      {/* the whole first page, at its own shape (landscape PDFs aren't cropped) */}
+      {doc.cover.type === "page" ? <FirstPageThumb doc={doc} /> : <CoverArt cover={doc.cover} title={doc.title} />}
+      {doc.favorite && doc.cover.type !== "page" && <span className="nb-ribbon" />}
     </div>
   );
 }
