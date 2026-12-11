@@ -272,12 +272,22 @@ export class ViewportController {
     this.requestBase();
   }
 
+  /** Scratch pads are one endless canvas: no page edge, and it grows as you pan or draw towards an edge. */
+  get endless() {
+    return !!this.session?.doc.scratch;
+  }
+
   relayout() {
     const s = this.session;
     if (!s) return;
     const pages = s.orderedPages();
     const rects: PageRect[] = [];
-    if (s.doc.layout === "horizontal") {
+    if (this.endless && pages[0]) {
+      const p = pages[0];
+      rects.push({ id: p.id, x: 0, y: 0, w: p.w, h: p.h });
+      this.contentW = p.w;
+      this.contentH = p.h;
+    } else if (s.doc.layout === "horizontal") {
       const maxH = Math.max(...pages.map((p) => p.h), 1);
       let x = PAD;
       for (const p of pages) {
@@ -300,8 +310,25 @@ export class ViewportController {
     this.clampScroll();
   }
 
+  /** Endless canvas: actual size, centred on what's drawn (or the middle of an empty canvas). */
+  private centerEndless() {
+    const r = this.rects[0],
+      page = r && this.session?.page(r.id);
+    if (!page) return;
+    const b = unionRect(page.items.map(itemBounds));
+    this.zoom = 1;
+    const cx = b ? b.x + b.w / 2 : r.w / 2,
+      cy = b ? b.y + b.h / 2 : r.h / 2;
+    this.sx = cx - this.vw / 2;
+    this.sy = cy - this.vh / 2;
+    this.clampScroll();
+    this.requestBase();
+    this.cb.onView?.();
+  }
+
   fitWidth(top = false) {
     if (!this.rects.length || this.vw <= 1) return;
+    if (this.endless) return this.centerEndless();
     if (this.session!.doc.layout === "horizontal") {
       const maxH = Math.max(...this.rects.map((r) => r.h));
       this.zoom = clamp((this.vh - 40) / (maxH + PAD * 2), this.minZoom, 2.5);
@@ -321,6 +348,7 @@ export class ViewportController {
   fitPage() {
     const r = this.rects[this.currentPageIndex];
     if (!r) return;
+    if (this.endless) return this.centerEndless();
     this.zoom = clamp(Math.min((this.vw - 40) / r.w, (this.vh - 40) / r.h), this.minZoom, this.maxZoom);
     this.scrollToPage(r.id);
   }
@@ -355,6 +383,35 @@ export class ViewportController {
     else this.sx = clamp(this.sx, 0, this.contentW - this.vw / this.zoom);
     if (ch <= this.vh) this.sy = -(this.vh - ch) / 2 / this.zoom;
     else this.sy = clamp(this.sy, 0, this.contentH - this.vh / this.zoom);
+    if (this.endless) this.scheduleGrow();
+  }
+
+  private growTimer: any = 0;
+  /** Endless canvas: when the view gets near an edge, add more canvas on that side (never mid-stroke). */
+  private scheduleGrow() {
+    if (this.growTimer) return;
+    this.growTimer = setTimeout(() => {
+      this.growTimer = 0;
+      const s = this.session,
+        r = this.rects[0];
+      if (!this.endless || !s || !r) return;
+      if (this.action || this.pointers.size || this.editing || this.preview) return this.scheduleGrow();
+      const vw = this.vw / this.zoom,
+        vh = this.vh / this.zoom;
+      const margin = Math.max(vw, vh),
+        chunk = Math.max(2000, Math.ceil(Math.max(vw, vh) * 2));
+      const e = {
+        left: this.sx < margin ? chunk : 0,
+        top: this.sy < margin ? chunk : 0,
+        right: this.sx + vw > r.w - margin ? chunk : 0,
+        bottom: this.sy + vh > r.h - margin ? chunk : 0,
+      };
+      if (!e.left && !e.top && !e.right && !e.bottom) return;
+      this.sx += e.left;
+      this.sy += e.top;
+      if (this.selection) this.selection = null;
+      s.extendPage(r.id, e);
+    }, 120);
   }
 
   scrollBy(dx: number, dy: number) {
@@ -512,7 +569,9 @@ export class ViewportController {
     const ctx = this.bctx;
     const s = this.session;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = this.canvasColor;
+    const endless = this.endless;
+    const paper0 = endless && s ? s.page(this.rects[0]?.id ?? "")?.bg : null;
+    ctx.fillStyle = paper0 && paper0.type === "template" ? paper0.paper : this.canvasColor;
     ctx.fillRect(0, 0, this.vw, this.vh);
     if (!s) return;
     const z = this.zoom;
@@ -539,8 +598,10 @@ export class ViewportController {
         Y = (r.y - this.sy) * z,
         W = r.w * z,
         H = r.h * z;
-      ctx.fillStyle = "rgba(0,0,0,0.07)";
-      ctx.fillRect(X + 1, Y + 2, W, H);
+      if (!endless) {
+        ctx.fillStyle = "rgba(0,0,0,0.07)";
+        ctx.fillRect(X + 1, Y + 2, W, H);
+      }
       const ov = this.overrides.get(r.id);
       const pg = ov ? { ...page, items: ov } : page;
       const hide = this.hiddenFor(r.id);
@@ -556,9 +617,11 @@ export class ViewportController {
         renderPage(ctx, pg, { scale, hide, fadeAfter: this.fadeAfter, fadeUntil: this.fadeUntil, usePressure, onAsync: () => this.requestBase() });
         ctx.restore();
       }
-      ctx.strokeStyle = "rgba(0,0,0,0.12)";
-      ctx.lineWidth = 1;
-      ctx.strokeRect(X - 0.5, Y - 0.5, W + 1, H + 1);
+      if (!endless) {
+        ctx.strokeStyle = "rgba(0,0,0,0.12)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(X - 0.5, Y - 0.5, W + 1, H + 1);
+      }
     }
     if (best !== -1 && best !== this.currentIdx) {
       this.currentIdx = best;
@@ -632,7 +695,7 @@ export class ViewportController {
     if (this.flash && performance.now() < this.flash.until && this.toScreenCtx(ctx, this.flash.pageId)) {
       const pg = this.session?.page(this.flash.pageId);
       if (pg) {
-        ctx.strokeStyle = "rgba(69,191,219,0.9)";
+        ctx.strokeStyle = "rgba(122,82,220,0.9)";
         ctx.lineWidth = 4 / this.zoom;
         ctx.strokeRect(0, 0, pg.w, pg.h);
       }
@@ -644,7 +707,7 @@ export class ViewportController {
       const r = this.selectionScreenRect();
       if (r) {
         ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-        ctx.strokeStyle = "#2a9fc0";
+        ctx.strokeStyle = "#6a45cf";
         ctx.lineWidth = 1.2;
         ctx.setLineDash([5, 4]);
         ctx.strokeRect(r.x - 0.5, r.y - 0.5, r.w + 1, r.h + 1);
@@ -731,8 +794,8 @@ export class ViewportController {
       ctx.stroke();
     }
     if (a?.kind === "lasso" && this.toScreenCtx(ctx, a.pageId)) {
-      ctx.strokeStyle = "#2a9fc0";
-      ctx.fillStyle = "rgba(69,191,219,0.08)";
+      ctx.strokeStyle = "#6a45cf";
+      ctx.fillStyle = "rgba(122,82,220,0.08)";
       ctx.lineWidth = 1.3 / this.zoom;
       ctx.setLineDash([6 / this.zoom, 5 / this.zoom]);
       ctx.beginPath();
@@ -790,8 +853,8 @@ export class ViewportController {
 
     if (st.zoombox && this.zoombox && this.toScreenCtx(ctx, this.zoombox.pageId)) {
       const zb = this.zoombox;
-      ctx.fillStyle = "rgba(69,191,219,0.10)";
-      ctx.strokeStyle = "#2a9fc0";
+      ctx.fillStyle = "rgba(122,82,220,0.10)";
+      ctx.strokeStyle = "#6a45cf";
       ctx.lineWidth = 1.5 / this.zoom;
       ctx.fillRect(zb.x, zb.y, zb.w, zb.h);
       ctx.strokeRect(zb.x, zb.y, zb.w, zb.h);
@@ -832,7 +895,7 @@ export class ViewportController {
     const deg = Math.round(((((-R.ang * 180) / Math.PI) % 360) + 360) % 360);
     ctx.fillText(`${deg}°`, 0, 8);
     ctx.beginPath();
-    ctx.fillStyle = "#2a9fc0";
+    ctx.fillStyle = "#6a45cf";
     ctx.arc(R.len / 2 - 18, 8, 8, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();

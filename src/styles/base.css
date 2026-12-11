@@ -8,9 +8,10 @@
   --c-ink: #202020;
   --c-ink-2: #3d3d3d;
   --c-muted: #626262;
-  --c-accent: #45bfdb;
-  --c-accent-ink: #136a82; /* 5.2:1 on --c-accent-soft (WCAG AA for text) */
-  --c-accent-soft: #d9f0f6;
+  /* accent: the violet of the Notefira logo */
+  --c-accent: #7a52dc;
+  --c-accent-ink: #5b37b8; /* 6.4:1 on --c-accent-soft (WCAG AA for text) */
+  --c-accent-soft: #ece6fb;
   --c-bg: #f5f5f5;
   --c-black: #000000;
   --c-line: #d0d0d0;
@@ -32,10 +33,15 @@
   --fs-small: 12px;
   --fs-kicker: 24px;
   --w-auth: 384px;
+  /* the library rail's "you are here" tint, taken from the logo's violet */
+  --c-rail-on: #ece9fb;
+  --c-rail-on-ink: #3c3489;
   color-scheme: light;
 }
 
 [data-theme="dark"] {
+  --c-rail-on: #2e2852;
+  --c-rail-on-ink: #d6d0fb;
   --c-danger: #f26b6b;
   --c-ink: #f3f0ef;
   --c-ink-2: #d9d4d3bf;
@@ -47,8 +53,8 @@
   --c-active: #343232;
   --c-line: #383636;
   --c-canvas: #0f0e0e;
-  --c-accent-soft: #163640;
-  --c-accent-ink: #1f8fae; /* dark mode keeps its original accent */
+  --c-accent-soft: #2e2650;
+  --c-accent-ink: #b9a2ff; /* 6.4:1 on --c-accent-soft */
   --c-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
   color-scheme: dark;
 }
@@ -356,7 +362,7 @@ button:disabled {
 .btn.accent {
   background: var(--c-accent);
   border-color: var(--c-accent);
-  color: #062c36;
+  color: #ffffff;
 }
 .btn.danger {
   color: var(--c-danger);
@@ -589,6 +595,38 @@ button:disabled {
 .dialog.wide {
   width: min(880px, 100%);
 }
+/* side panel (Settings): full height on the right, slides in */
+.scrim.sheet-scrim {
+  place-items: stretch end;
+  padding: 0;
+}
+.dialog.sheet {
+  width: min(480px, 100%);
+  height: 100dvh;
+  max-height: none;
+  border-radius: 20px 0 0 20px;
+  animation: sheet-in 0.2s ease-out;
+}
+.dialog.sheet .dialog-head {
+  padding: 20px 18px 14px 22px;
+}
+.dialog.sheet .dialog-head h2 {
+  font-size: 22px;
+}
+.dialog.sheet .dialog-body {
+  padding: 8px 14px 24px;
+}
+@keyframes sheet-in {
+  from {
+    transform: translateX(40px);
+    opacity: 0;
+  }
+}
+@media (max-width: 600px) {
+  .dialog.sheet {
+    border-radius: 0;
+  }
+}
 .dialog-head {
   display: flex;
   align-items: center;
@@ -750,15 +788,19 @@ button:disabled {
   text-align: center;
 }
 
-.markdown p {
-  margin: 0 0 8px;
+
+/* colour sample inside a choice button (e.g. a scratch pad's background) */
+.choice-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.6);
+  flex: none;
 }
-.markdown ul {
-  margin: 0 0 8px;
-  padding-left: 20px;
-}
-.markdown h3,
-.markdown h4 {
-  margin: 10px 0 6px;
-  font-size: 15px;
+.menu .menu-back {
+  color: var(--c-muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--c-line);
+  border-radius: 6px 6px 0 0;
+  margin-bottom: 4px;
 }

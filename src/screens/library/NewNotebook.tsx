@@ -197,54 +197,59 @@ export function NewNotebookDialog({ folderId, onClose }: { folderId: ID | null; 
         </>
       }
     >
-      <div className="newnb">
-        <div className="newnb-preview">
-          {cover.type === "page" ? <TemplatePreview bg={templateBg(tpl.template, paper, tpl.asset)} w={150} ratio={dim.h / dim.w} /> : <CoverArt cover={cover} title={title || "Untitled notebook"} />}
+      <div className="nn">
+        <div className="nn-stage" aria-hidden="true">
+          <div className="nn-stack">
+            <div className="nn-paper">
+              <TemplatePreview bg={templateBg(tpl.template, paper, tpl.asset)} w={128} ratio={dim.h / dim.w} />
+            </div>
+            <div className="nn-front">{cover.type === "page" ? <TemplatePreview bg={templateBg(tpl.template, paper, tpl.asset)} w={128} ratio={4 / 3} /> : <CoverArt cover={cover} title={title || "Untitled notebook"} />}</div>
+          </div>
+          <div className="nn-caption">
+            <strong>{title || "Untitled notebook"}</strong>
+            <span>
+              {PAPER_SIZES[size].label} · {orient === "portrait" ? "Portrait" : "Landscape"} · {TEMPLATES.find((t) => t.id === tpl.template)?.label ?? "Custom paper"}
+            </span>
+          </div>
         </div>
-        <div className="newnb-form">
-          <label className="field">
-            Title
-            <input autoFocus value={title} placeholder="Untitled notebook" onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} maxLength={120} />
-          </label>
-          <div className="field">
-            Cover
+        <div className="nn-form">
+          <section className="nn-sec">
+            <h4>Name</h4>
+            <input className="input" autoFocus value={title} placeholder="Untitled notebook" onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} maxLength={120} aria-label="Notebook name" />
+          </section>
+          <section className="nn-sec">
+            <h4>Cover</h4>
             <CoverPicker value={cover} onChange={setCover} />
-          </div>
-        </div>
-      </div>
-      <div className="field">
-        Paper
-        <TemplateGrid value={tpl} paper={paper} ratio={dim.h / dim.w} onChange={(t, asset) => setTpl({ template: t, asset })} />
-      </div>
-      <div className="row" style={{ flexWrap: "wrap", gap: 16 }}>
-        <label className="field" style={{ minWidth: 160 }}>
-          Size
-          <select value={size} onChange={(e) => setSize(e.target.value as any)}>
-            {Object.entries(PAPER_SIZES).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="field">
-          Orientation
-          <div className="seg">
-            <button className={orient === "portrait" ? "on" : ""} onClick={() => setOrient("portrait")}>
-              Portrait
-            </button>
-            <button className={orient === "landscape" ? "on" : ""} onClick={() => setOrient("landscape")}>
-              Landscape
-            </button>
-          </div>
-        </div>
-        <div className="field">
-          Paper colour
-          <div className="row">
-            {PAPER_COLORS.map((p) => (
-              <button key={p.id} className={"color-dot" + (paper === p.id ? " on" : "")} style={{ background: p.id }} title={p.label} aria-label={p.label} onClick={() => setPaper(p.id)} />
-            ))}
-          </div>
+          </section>
+          <section className="nn-sec">
+            <h4>Paper</h4>
+            <TemplateGrid value={tpl} paper={paper} ratio={dim.h / dim.w} onChange={(t, asset) => setTpl({ template: t, asset })} />
+          </section>
+          <section className="nn-sec">
+            <h4>Page</h4>
+            <div className="nn-page-row">
+              <select className="input" value={size} onChange={(e) => setSize(e.target.value as any)} aria-label="Paper size">
+                {Object.entries(PAPER_SIZES).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+              <div className="seg" role="group" aria-label="Orientation">
+                <button className={orient === "portrait" ? "on" : ""} onClick={() => setOrient("portrait")}>
+                  Portrait
+                </button>
+                <button className={orient === "landscape" ? "on" : ""} onClick={() => setOrient("landscape")}>
+                  Landscape
+                </button>
+              </div>
+              <div className="row" role="group" aria-label="Paper colour">
+                {PAPER_COLORS.map((p) => (
+                  <button key={p.id} className={"color-dot" + (paper === p.id ? " on" : "")} style={{ background: p.id }} title={p.label} aria-label={p.label} onClick={() => setPaper(p.id)} />
+                ))}
+              </div>
+            </div>
+          </section>
         </div>
       </div>
     </Dialog>

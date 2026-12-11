@@ -3,7 +3,7 @@ import { app, useStore, loadSettings, restoreSession, toast, openDoc, settingsSt
 import { openDB } from "./storage/db";
 import { loadTools } from "./editor/tools";
 import { flushAll, hasUnsavedSessions, recoverJournals } from "./editor/session";
-import { autoPurgeTrash } from "./storage/repo";
+import { autoPurgeTrash, purgeDraftScratches } from "./storage/repo";
 import { initAuth } from "./sync/google";
 import { applyTestSwitch } from "./sync/config";
 import { startSyncScheduler } from "./sync/scheduler";
@@ -45,6 +45,8 @@ export function App() {
         const s = await loadSettings();
         await Promise.all([loadTools(), initAuth()]);
         markBooted();
+        // scratch pads the user never saved are gone after a reload, as the scratch pad promises
+        await purgeDraftScratches().catch(() => {});
         if (s.onboarded) await restoreSession();
         app.set({ ready: true, screen: s.onboarded ? (app.get().active ? app.get().screen : "library") : "welcome" });
         const url = new URL(location.href);

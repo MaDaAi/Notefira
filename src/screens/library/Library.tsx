@@ -3,8 +3,8 @@ import { app, useStore, settingsStore, updateSettings, goLibrary, openDoc, toast
 import * as repo from "../../storage/repo";
 import type { Doc, Folder, ID } from "../../model/types";
 import { Icon, AppMark } from "../../ui/icons";
-import { openMenu, promptDialog, confirmDialog, useAsync, type MenuItem } from "../../ui/common";
-import { DocCover, useLibraryVersion } from "./Cover";
+import { openMenu, closeMenu, promptDialog, confirmDialog, useAsync, type MenuItem } from "../../ui/common";
+import { NotebookCover, FirstPageThumb, useLibraryVersion } from "./Cover";
 import { NewNotebookDialog } from "./NewNotebook";
 import { ChangeCoverDialog, MoveDialog } from "./Dialogs";
 import * as actions from "../../services/docActions";
@@ -12,15 +12,16 @@ import { APP_VERSION } from "../../version";
 import { pickFiles } from "../../platform/native";
 import { importFiles } from "../../services/transfer";
 import { formatDate } from "../../model/util";
-import { SyncBadge, DocSyncIcon } from "./SyncBadge";
+import { RailSync, DocSyncIcon } from "./SyncBadge";
 import { StorageChoice } from "./StorageChoice";
 import { googleSignInAvailable } from "../../sync/config";
 import { syncNow } from "../../sync/scheduler";
 import { Dialog } from "../../ui/common";
 import { SearchResults } from "./SearchResults";
 import { StudyScreen } from "../../study/Study";
-import { createDoc } from "../../storage/repo";
-import { templateBg, pageSize } from "../../model/templates";
+import { newScratch, openScratch, deleteScratch, openPad } from "../../services/scratch";
+
+const pagesText = (d: Doc) => (d.pageIds.length === 1 ? "1 page" : `${d.pageIds.length} pages`);
 
 const FOLDER_COLORS = ["#7aa7c7", "#45bfdb", "#f2a541", "#3c9d5d", "#7d6ff0", "#ef6f6c", "#9a8f85"];
 
@@ -36,7 +37,7 @@ export function Library() {
   const [localOnlyFor, setLocalOnlyFor] = useState<Doc | null>(null);
   const [coverFor, setCoverFor] = useState<Doc | null>(null);
   const [moveItems, setMoveItems] = useState<{ docs: ID[]; folders: ID[] } | null>(null);
-  const [drawer, setDrawer] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<ID>>(new Set());
   const [dragOver, setDragOver] = useState(false);
@@ -53,7 +54,8 @@ export function Library() {
     if (launchAction) app.set({ launchAction: null });
   }, [launchAction]);
 
-  const liveDocs = docs.filter((d) => !d.deletedAt);
+  const liveDocs = docs.filter((d) => !d.deletedAt && !d.scratch);
+  const scratchPads = docs.filter((d) => d.scratch === "saved").sort((a, b) => b.updated - a.updated);
   const liveFolders = folders.filter((f) => !f.deletedAt);
   const sortFn = (a: Doc, b: Doc) => (settings.librarySort === "title" ? a.title.localeCompare(b.title) : settings.librarySort === "created" ? b.created - a.created : b.updated - a.updated);
   const crumbs = useMemo(() => {
@@ -72,16 +74,6 @@ export function Library() {
   const newMenu = (el: HTMLElement) =>
     openMenu(el, [
       { label: "Notebook", icon: "book", onClick: () => setNewOpen(true) },
-      {
-        label: "Quick note",
-        icon: "quick",
-        onClick: async () => {
-          const s = settingsStore.get();
-          const dim = pageSize(s.defaultPaper, s.defaultOrientation);
-          const d = await createDoc({ title: `Quick note ${new Date().toLocaleDateString()}`, folderId: section === "documents" ? folderId : null, bg: templateBg(s.defaultTemplate), w: dim.w, h: dim.h });
-          openDoc(d.id);
-        },
-      },
       {
         label: "Folder",
         icon: "folder",
@@ -244,13 +236,21 @@ export function Library() {
   };
 
   // ---------- content per section
-  let title = "Home";
+  // "Notebooks": folders first, then the notebooks that aren't in one ("home" and "folders" are older names for it)
+  const sec: Section = section === "home" || section === "folders" ? "documents" : section;
+  const inFolder = sec === "documents" && !!folderId;
+  let title = "Notebooks";
   let folderList: Folder[] = [];
   let docList: Doc[] = [];
-  if (section === "documents") {
-    title = crumbs.length ? crumbs[crumbs.length - 1].name : "Documents";
-    folderList = liveFolders.filter((f) => f.parentId === (folderId ?? null)).sort((a, b) => a.name.localeCompare(b.name));
-    docList = liveDocs.filter((d) => (d.folderId ?? null) === (folderId ?? null)).sort(sortFn);
+  if (inFolder) {
+    title = crumbs.length ? crumbs[crumbs.length - 1].name : "Notebooks";
+    folderList = liveFolders.filter((f) => f.parentId === folderId).sort((a, b) => a.name.localeCompare(b.name));
+    docList = liveDocs.filter((d) => d.folderId === folderId).sort(sortFn);
+  } else if (sec === "documents") {
+    folderList = liveFolders.filter((f) => !f.parentId).sort((a, b) => a.name.localeCompare(b.name));
+    docList = liveDocs.filter((d) => !d.folderId).sort(sortFn);
+  } else if (sec === "scratch") {
+    title = "Scratch pads";
   } else if (section === "favorites") {
     title = "Favourites";
     docList = liveDocs.filter((d) => d.favorite).sort(sortFn);
@@ -260,7 +260,7 @@ export function Library() {
     folderList = folders.filter((f) => f.deletedAt && !(f.parentId && trashedFolderIds.has(f.parentId)));
     docList = docs.filter((d) => d.deletedAt && !(d.folderId && trashedFolderIds.has(d.folderId))).sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0));
   }
-  const recents = [...liveDocs].sort((a, b) => b.opened - a.opened).slice(0, 10);
+  const lastOpened = [...liveDocs].sort((a, b) => b.opened - a.opened)[0];
 
   const toggleSel = (id: ID) =>
     setSelected((s) => {
@@ -318,7 +318,7 @@ export function Library() {
           >
             <div className="lib-cover-wrap">
               <button className="lib-cover-btn" onClick={() => open(d)} aria-label={`Open ${d.title}`}>
-                <DocCover doc={d} />
+                <NotebookCover doc={d} />
                 {selecting && <span className={"lib-check" + (selected.has(d.id) ? " on" : "")}>{selected.has(d.id) && <Icon name="check" size={14} />}</span>}
               </button>
               {!selecting && !d.deletedAt && (
@@ -339,7 +339,7 @@ export function Library() {
                 <DocSyncIcon doc={d} />
               </div>
               <button className="lib-more" onClick={(e) => docMenu(d, e.currentTarget)} aria-label="Notebook options">
-                <span className="muted small">{d.deletedAt ? `Deleted ${formatDate(d.deletedAt)}` : formatDate(d.updated)}</span>
+                <span className="muted small">{d.deletedAt ? `Deleted ${formatDate(d.deletedAt)}` : `${pagesText(d)} · ${formatDate(settings.librarySort === "created" ? d.created : d.updated)}`}</span>
                 <Icon name="chevronDown" size={16} />
               </button>
             </div>
@@ -366,15 +366,15 @@ export function Library() {
           <div key={d.id} role="listitem" className={"lib-row" + (selected.has(d.id) ? " selected" : "")} draggable onDragStart={(e) => onDragStart(e, "doc", d.id)} onContextMenu={(e) => (e.preventDefault(), docMenu(d, e))}>
             <button className="lib-row-main" onClick={() => open(d)}>
               <span className="lib-row-thumb">
-                <DocCover doc={d} />
+                <NotebookCover doc={d} />
               </span>
               <span className="grow lib-title">
                 {d.title}
                 <DocSyncIcon doc={d} />
               </span>
-              <span className="muted small lib-row-pages">{d.pageIds.length === 1 ? "1 page" : `${d.pageIds.length} pages`}</span>
+              <span className="muted small lib-row-pages">{pagesText(d)}</span>
               <span className="muted small" style={{ minWidth: 80, textAlign: "right" }}>
-                {formatDate(d.deletedAt ?? d.updated)}
+                {d.deletedAt ? formatDate(d.deletedAt) : settings.librarySort === "created" ? `Created ${formatDate(d.created)}` : formatDate(d.updated)}
               </span>
             </button>
             {!d.deletedAt && (
@@ -396,95 +396,79 @@ export function Library() {
       </div>
     );
 
-  const navItem = (s: Section, icon: string, label: string, count?: number) => (
+  type RailKey = "notebooks" | "scratch" | "favorites" | "study" | "trash";
+  const railOn = (k: RailKey) => (k === "notebooks" ? sec === "documents" : sec === k);
+  const railBtn = (k: RailKey, icon: string, label: string, onClick: () => void, extra?: { count?: number; dropRoot?: boolean }) => (
     <button
-      className={"nav-item" + (section === s && !(s === "documents" && folderId) ? " on" : "")}
-      onClick={() => {
-        goLibrary(s, s === "documents" ? null : folderId);
-        setDrawer(false);
-      }}
-      onDragOver={s === "documents" ? (e) => e.preventDefault() : undefined}
-      onDrop={s === "documents" ? (e) => dropOnFolder(e, null) : undefined}
+      className={"rail-btn" + (railOn(k) ? " on" : "")}
+      onClick={onClick}
+      aria-current={railOn(k) ? "page" : undefined}
+      onDragOver={extra?.dropRoot ? (e) => e.preventDefault() : undefined}
+      onDrop={extra?.dropRoot ? (e) => dropOnFolder(e, null) : undefined}
     >
-      <Icon name={icon} size={20} />
-      <span className="grow">{label}</span>
-      {count ? <span className="nav-count">{count}</span> : null}
+      <Icon name={icon} size={22} />
+      <span className="rail-label">{label}</span>
+      {extra?.count ? <span className="rail-count">{extra.count}</span> : null}
     </button>
   );
 
-  const folderTree = (parent: ID | null, depth: number): JSX.Element[] =>
-    liveFolders
-      .filter((f) => f.parentId === parent)
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .flatMap((f) => [
-        <button
-          key={f.id}
-          className={"nav-item sub" + (section === "documents" && folderId === f.id ? " on" : "")}
-          style={{ paddingLeft: 14 + depth * 14 }}
-          onClick={() => {
-            goLibrary("documents", f.id);
-            setDrawer(false);
-          }}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => dropOnFolder(e, f.id)}
-          onContextMenu={(e) => (e.preventDefault(), folderMenu(f, e))}
-        >
-          <span style={{ color: f.color, display: "inline-flex" }}>
-            <Icon name="folder" size={18} filled />
-          </span>
-          <span className="grow ellipsis">{f.name}</span>
-        </button>,
-        ...folderTree(f.id, depth + 1),
-      ]);
+  const dark = document.documentElement.dataset.theme === "dark";
+  const moreMenu = (el: HTMLElement) =>
+    openMenu(el, [
+      { heading: "View" },
+      {
+        render: () => (
+          <div className="view-pick" role="group" aria-label="View">
+            {(["grid", "list"] as const).map((v) => (
+              <button
+                key={v}
+                className={settings.libraryView === v ? "on" : ""}
+                aria-pressed={settings.libraryView === v}
+                onClick={() => {
+                  updateSettings({ libraryView: v });
+                  closeMenu();
+                }}
+              >
+                <Icon name={v} size={20} />
+                <span>{v === "grid" ? "Grid" : "List"}</span>
+              </button>
+            ))}
+          </div>
+        ),
+      },
+      { heading: "Sort by" },
+      { label: "Date modified", checked: settings.librarySort === "updated", onClick: () => updateSettings({ librarySort: "updated" }) },
+      { label: "Date created", checked: settings.librarySort === "created", onClick: () => updateSettings({ librarySort: "created" }) },
+      { label: "Name", checked: settings.librarySort === "title", onClick: () => updateSettings({ librarySort: "title" }) },
+      { sep: true },
+      { label: selecting ? "Done selecting" : "Select notebooks", icon: "list", onClick: () => setSelecting(!selecting) },
+      { sep: true },
+      { label: dark ? "Light mode" : "Dark mode", icon: dark ? "sun" : "moon", onClick: () => updateSettings({ theme: dark ? "light" : "dark" }) },
+      { label: "Help", icon: "help", onClick: () => app.set({ helpOpen: true }) },
+      { heading: `Notefira v${APP_VERSION}` },
+    ]);
 
-  const trashCount = docs.filter((d) => d.deletedAt).length;
+  const setQuery = (q: string) => app.set({ query: q, section: q ? "search" : section === "search" ? "documents" : section, screen: "library" });
+  const showSearch = searchOpen || !!query;
+  const trashCount = docs.filter((d) => d.deletedAt && !d.scratch).length;
   return (
     <div className="lib">
-      <aside className={"lib-side" + (drawer ? " open" : "")}>
-        <div className="lib-brand">
-          <AppMark size={28} />
-          <span>Notefira</span>
-          <button className="icon-btn small drawer-close" onClick={() => setDrawer(false)} aria-label="Close menu">
-            <Icon name="close" size={18} />
-          </button>
+      <nav className="rail" aria-label="Library">
+        <div className="rail-logo" title="Notefira">
+          <AppMark size={38} />
         </div>
-        <label className="lib-search">
-          <Icon name="search" size={18} />
-          <input
-            type="search"
-            placeholder="Search notebooks"
-            value={query}
-            onChange={(e) => app.set({ query: e.target.value, section: e.target.value ? "search" : section === "search" ? "home" : section, screen: "library" })}
-            aria-label="Search all notebooks"
-            id="global-search"
-          />
-        </label>
-        <nav className="lib-nav">
-          {navItem("home", "home", "Home")}
-          {navItem("documents", "book", "Documents")}
-          <div className="nav-tree">{folderTree(null, 1)}</div>
-          {navItem("favorites", "star", "Favourites")}
-          {navItem("study", "cards", "Study sets")}
-          {navItem("trash", "trash", "Trash", trashCount)}
-        </nav>
-        <div className="lib-side-foot">
-          <SyncBadge />
-          <div className="row">
-            <button className="nav-item" onClick={() => app.set({ settingsOpen: "general" })}>
-              <Icon name="settings" size={20} />
-              <span className="grow">Settings</span>
-            </button>
-            <button className="icon-btn" onClick={() => updateSettings({ theme: document.documentElement.dataset.theme === "dark" ? "light" : "dark" })} aria-label="Toggle dark mode">
-              <Icon name={document.documentElement.dataset.theme === "dark" ? "sun" : "moon"} />
-            </button>
-            <button className="icon-btn" onClick={() => app.set({ helpOpen: true })} aria-label="Help">
-              <Icon name="help" />
-            </button>
-          </div>
-          <div className="lib-version" title="Notefira version">Notefira v{APP_VERSION}</div>
-        </div>
-      </aside>
-      {drawer && <div className="lib-scrim" onClick={() => setDrawer(false)} />}
+        {railBtn("notebooks", "book2", "Notebooks", () => goLibrary("documents", null), { dropRoot: true })}
+        {railBtn("scratch", "pencil", "Scratch", () => void openScratch())}
+        {railBtn("favorites", "star", "Favourites", () => goLibrary("favorites", null))}
+        {railBtn("study", "cards", "Study", () => goLibrary("study"))}
+        {railBtn("trash", "trash", "Trash", () => goLibrary("trash"), { count: trashCount })}
+        <div className="rail-fill" />
+        <RailSync />
+        <button className="rail-btn" onClick={() => app.set({ settingsOpen: "general" })}>
+          <Icon name="settings" size={22} />
+          <span className="rail-label">Settings</span>
+        </button>
+      </nav>
       <main
         className={"lib-main" + (dragOver ? " dragover" : "")}
         onDragOver={(e) => {
@@ -497,18 +481,15 @@ export function Library() {
         onDrop={onMainDrop}
       >
         {section === "study" ? (
-          <StudyScreen onMenu={() => setDrawer(true)} />
+          <StudyScreen />
         ) : (
           <>
             <header className="lib-head">
-              <button className="icon-btn burger" onClick={() => setDrawer(true)} aria-label="Open menu">
-                <Icon name="sidebar" />
-              </button>
               <div className="lib-crumbs grow">
-                {section === "documents" && crumbs.length > 0 && (
+                {inFolder && (
                   <>
                     <button className="crumb" onClick={() => goLibrary("documents", null)} onDragOver={(e) => e.preventDefault()} onDrop={(e) => dropOnFolder(e, null)}>
-                      Documents
+                      Notebooks
                     </button>
                     {crumbs.slice(0, -1).map((c) => (
                       <span key={c.id} className="row" style={{ gap: 2 }}>
@@ -523,51 +504,63 @@ export function Library() {
                 )}
                 <h1>{section === "search" ? "Search" : title}</h1>
               </div>
-              {section !== "search" && section !== "trash" && (
-                <>
-                  <button className="btn primary new-btn" onClick={(e) => newMenu(e.currentTarget)}>
-                    <Icon name="plus" size={18} />
-                    <span className="hide-sm">New</span>
+              {showSearch ? (
+                <label className="lib-search">
+                  <Icon name="search" size={18} />
+                  <input
+                    type="search"
+                    placeholder="Search notebooks"
+                    value={query}
+                    autoFocus
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setQuery("");
+                        setSearchOpen(false);
+                      }
+                    }}
+                    onBlur={() => !query && setSearchOpen(false)}
+                    aria-label="Search all notebooks"
+                    id="global-search"
+                  />
+                </label>
+              ) : (
+                sec !== "scratch" && (
+                  <button className="icon-btn head-btn" onClick={() => setSearchOpen(true)} aria-label="Search" title="Search">
+                    <Icon name="search" />
                   </button>
-                  <div className="seg view-seg hide-xs" role="group" aria-label="View">
-                    <button className={settings.libraryView === "grid" ? "on" : ""} onClick={() => updateSettings({ libraryView: "grid" })} aria-label="Grid view" aria-pressed={settings.libraryView === "grid"} title="Grid view">
-                      <Icon name="grid" size={18} />
-                    </button>
-                    <button className={settings.libraryView === "list" ? "on" : ""} onClick={() => updateSettings({ libraryView: "list" })} aria-label="List view" aria-pressed={settings.libraryView === "list"} title="List view">
-                      <Icon name="list" size={18} />
-                    </button>
-                  </div>
-                  <button
-                    className="icon-btn head-more-btn"
-                    aria-label="Sort and select"
-                    title="Sort and select"
-                    onClick={(e) =>
-                      openMenu(e.currentTarget, [
-                        { heading: "Sort by" },
-                        { label: "Date modified", checked: settings.librarySort === "updated", onClick: () => updateSettings({ librarySort: "updated" }) },
-                        { label: "Date created", checked: settings.librarySort === "created", onClick: () => updateSettings({ librarySort: "created" }) },
-                        { label: "Name", checked: settings.librarySort === "title", onClick: () => updateSettings({ librarySort: "title" }) },
-                        { sep: true },
-                        { label: settings.libraryView === "grid" ? "List view" : "Grid view", icon: settings.libraryView === "grid" ? "list" : "grid", onClick: () => updateSettings({ libraryView: settings.libraryView === "grid" ? "list" : "grid" }) },
-                        { label: selecting ? "Done selecting" : "Select", icon: "check", onClick: () => setSelecting(!selecting) },
-                      ])
-                    }
-                  >
-                    <Icon name="more" />
-                  </button>
-                </>
+                )
               )}
-              {section === "trash" && docList.length + folderList.length > 0 && (
-                <button
-                  className="btn danger"
-                  onClick={async () => {
-                    if (!(await confirmDialog("Empty Trash?", "Everything in the Trash will be permanently deleted.", "Empty Trash", true))) return;
-                    for (const f of folderList) await repo.purgeFolder(f.id);
-                    for (const d of docList) await repo.purgeDoc(d.id);
-                  }}
-                >
-                  Empty Trash
+              {sec === "scratch" ? (
+                <button className="btn primary new-btn" onClick={() => void newScratch()}>
+                  <Icon name="plus" size={18} />
+                  <span className="hide-sm">New scratch pad</span>
                 </button>
+              ) : section === "trash" ? (
+                docList.length + folderList.length > 0 && (
+                  <button
+                    className="btn danger"
+                    onClick={async () => {
+                      if (!(await confirmDialog("Empty Trash?", "Everything in the Trash will be permanently deleted.", "Empty Trash", true))) return;
+                      for (const f of folderList) await repo.purgeFolder(f.id);
+                      for (const d of docList) await repo.purgeDoc(d.id);
+                    }}
+                  >
+                    Empty Trash
+                  </button>
+                )
+              ) : (
+                section !== "search" && (
+                  <>
+                    <button className="icon-btn head-btn head-more-btn" aria-label="View, sort and more" title="View, sort and more" onClick={(e) => moreMenu(e.currentTarget)}>
+                      <Icon name="more" />
+                    </button>
+                    <button className="btn primary new-btn" onClick={(e) => newMenu(e.currentTarget)}>
+                      <Icon name="plus" size={18} />
+                      <span className="hide-sm">New</span>
+                    </button>
+                  </>
+                )
               )}
             </header>
             {selecting && (
@@ -616,43 +609,71 @@ export function Library() {
             <div className="lib-scroll">
               {section === "search" ? (
                 <SearchResults query={query} docs={liveDocs} />
-              ) : section === "home" ? (
-                <>
-                  {recents.length > 0 ? (
-                    <>
-                      <h2 className="lib-h2">Recent</h2>
-                      {renderDocs(recents, [])}
-                    </>
-                  ) : (
-                    <div className="empty">
-                      <Icon name="book" size={40} />
-                      <h3>No notebooks yet</h3>
-                      <p>Create a notebook or import a PDF to get started.</p>
-                      <div className="row">
-                        <button className="btn primary" onClick={() => setNewOpen(true)}>
-                          New notebook
-                        </button>
-                        <button className="btn" onClick={() => doImport()}>
-                          Import…
-                        </button>
-                      </div>
+              ) : sec === "scratch" ? (
+                scratchPads.length ? (
+                  <>
+                    <p className="lib-note">Only scratch pads you save are kept. They stay on this device and aren't synced.</p>
+                    <div className="lib-grid scratch-grid">
+                      {scratchPads.map((d) => (
+                        <div key={d.id} className="lib-card scratch-card" onContextMenu={(e) => (e.preventDefault(), openMenu(e, [{ label: "Open", icon: "pencil", onClick: () => void openPad(d) }, { sep: true }, { label: "Delete", icon: "trash", danger: true, onClick: () => void deleteScratch(d) }]))}>
+                          <div className="lib-cover-wrap">
+                            <button className="lib-cover-btn scratch-thumb" onClick={() => void openPad(d)} aria-label={`Open scratch pad from ${formatDate(d.updated)}`}>
+                              <FirstPageThumb doc={d} fill />
+                            </button>
+                            <button className="scratch-del" onClick={() => void deleteScratch(d)} aria-label={`Delete scratch pad from ${formatDate(d.updated)}`} title="Delete">
+                              <Icon name="trash" size={16} />
+                            </button>
+                          </div>
+                          <div className="lib-meta">
+                            <span className="muted small">{formatDate(d.updated)}</span>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )}
-                  {liveDocs.some((d) => d.favorite) && (
-                    <>
-                      <h2 className="lib-h2">Favourites</h2>
-                      {renderDocs(liveDocs.filter((d) => d.favorite).sort(sortFn).slice(0, 10), [])}
-                    </>
-                  )}
-                </>
+                  </>
+                ) : (
+                  <div className="empty">
+                    <Icon name="pencil" size={40} />
+                    <h3>No saved scratch pads</h3>
+                    <p>A scratch pad is for quick notes you don't need to keep. Save one and it shows up here.</p>
+                    <button className="btn primary" onClick={() => void newScratch()}>
+                      New scratch pad
+                    </button>
+                  </div>
+                )
+              ) : sec === "documents" && !inFolder && !liveDocs.length && !folderList.length ? (
+                <div className="empty">
+                  <Icon name="book2" size={40} />
+                  <h3>No notebooks yet</h3>
+                  <p>Create a notebook or import a PDF to get started.</p>
+                  <div className="row">
+                    <button className="btn primary" onClick={() => setNewOpen(true)}>
+                      New notebook
+                    </button>
+                    <button className="btn" onClick={() => doImport()}>
+                      Import…
+                    </button>
+                  </div>
+                </div>
               ) : docList.length + folderList.length === 0 ? (
                 <div className="empty">
                   <Icon name={section === "trash" ? "trash" : section === "favorites" ? "star" : "folder"} size={40} />
                   <h3>{section === "trash" ? "Trash is empty" : section === "favorites" ? "No favourites yet" : "This folder is empty"}</h3>
-                  <p>{section === "trash" ? "Deleted notebooks stay here for 30 days." : section === "favorites" ? "Star a notebook from its menu to see it here." : "Create a notebook or drop PDFs here."}</p>
+                  <p>{section === "trash" ? "Deleted notebooks stay here for 30 days." : section === "favorites" ? "Tap the star on a notebook to keep it here." : "Create a notebook or drop PDFs here."}</p>
                 </div>
               ) : (
-                renderDocs(docList, folderList)
+                <>
+                  {sec === "documents" && !inFolder && lastOpened && (
+                    <button className="continue-line" onClick={() => openDoc(lastOpened.id)}>
+                      <Icon name="clock" size={16} />
+                      <span>
+                        Continue <strong>{lastOpened.title}</strong>
+                      </span>
+                      <span className="muted">· edited {formatDate(lastOpened.updated)}</span>
+                    </button>
+                  )}
+                  {renderDocs(docList, folderList)}
+                </>
               )}
             </div>
           </>

@@ -1,4 +1,4 @@
-// Stylus & palm rejection preferences, shown in Settings → Stylus & touch and
+// Stylus & palm rejection preferences, shown in Settings → Pen & touch and
 // from a notebook's "…" menu. Changes apply immediately (editor/palm.ts reads them).
 import { useState } from "react";
 import { Dialog, Switch } from "../ui/common";

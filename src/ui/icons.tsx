@@ -1,5 +1,5 @@
 // Original line icon set for Notefira (24×24, stroke = currentColor).
-import type { CSSProperties } from "react";
+import { useId, type CSSProperties } from "react";
 
 const P: Record<string, string> = {
   help: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z M9.6 9.3a2.5 2.5 0 0 1 4.8 1c0 1.7-2.4 2.2-2.4 3.7 M12 17.2h.01",
@@ -68,6 +68,8 @@ const P: Record<string, string> = {
   key: "M14.5 13a4.5 4.5 0 1 0-4.3-3.2L3.5 16.5V20h3.5v-2h2v-2h2l1.4-1.4A4.5 4.5 0 0 0 14.5 13Z M15.5 8.5h.01",
   mail: "M3.5 6h17v12h-17z M3.5 6.5l8.5 6.5 8.5-6.5",
   box: "M4 7.5 12 3.5l8 4v9l-8 4-8-4z M4 7.5l8 4 8-4 M12 11.5v9",
+  book2: "M18.5 3.5v14H7a2 2 0 0 0-2 2V5.5a2 2 0 0 1 2-2z M18.5 17.5v3H7a2 2 0 0 1-2-2 M9 7.5h6",
+  cloudCheck: "M7 18.5h10.5a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.5 9.5 4.5 4.5 0 0 0 7 18.5Z M9.6 13.9l1.8 1.8 3.4-3.4",
   book: "M5 5.5A1.5 1.5 0 0 1 6.5 4H19v14H6.5A1.5 1.5 0 0 0 5 19.5z M5 19.5A1.5 1.5 0 0 0 6.5 21H19",
   outline: "M5 6h14 M8 10h11 M8 14h11 M5 18h14",
   palette: "M12 20.5a8.5 8.5 0 1 1 8.5-8.5c0 2.2-1.8 3-3.5 3h-1.8a1.7 1.7 0 0 0-1.2 2.9c.7.8.2 2.6-2 2.6Z M7.5 12h.01 M9.5 8h.01 M14.5 8h.01",
@@ -134,19 +136,48 @@ export function TilesMark({ size = 21 }: { size?: number }) {
   );
 }
 
-/** Notefira app mark: a rounded square with a stylised nib. */
+/** Notefira app mark: a page with ruled lines and a writing nib on a deep violet tile. */
 export function AppMark({ size = 28 }: { size?: number }) {
+  const id = useId().replace(/:/g, "");
+  const g = (n: number) => `url(#${id}g${n})`;
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
+    <svg width={size} height={size} viewBox="52 52 920 920" aria-hidden="true">
       <defs>
-        <linearGradient id="nfg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#5fd0e8" />
-          <stop offset="1" stopColor="#2a9fc0" />
+        <linearGradient id={`${id}g1`} x1="52" y1="52" x2="834" y2="972" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#453aa6" />
+          <stop offset="1" stopColor="#260b55" />
+        </linearGradient>
+        <linearGradient id={`${id}g2`} x1="150" y1="301" x2="801" y2="794" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#fffaf3" />
+          <stop offset="1" stopColor="#f2e5f5" />
+        </linearGradient>
+        <linearGradient id={`${id}g3`} x1="644" y1="688" x2="800" y2="795" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#d5b5fa" />
+          <stop offset="1" stopColor="#9864df" />
+        </linearGradient>
+        <linearGradient id={`${id}g4`} x1="842" y1="172" x2="341" y2="499" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#ff9a68" />
+          <stop offset=".48" stopColor="#b64bd5" />
+          <stop offset="1" stopColor="#42139b" />
+        </linearGradient>
+        <linearGradient id={`${id}g5`} x1="752" y1="172" x2="380" y2="550" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#ffd16d" />
+          <stop offset=".4" stopColor="#ff9465" />
+          <stop offset=".7" stopColor="#e85a99" />
+          <stop offset="1" stopColor="#6824c5" />
         </linearGradient>
       </defs>
-      <rect width="64" height="64" rx="15" fill="url(#nfg)" />
-      <path d="M20 46V18h4l16 20V18h4v28h-4L24 26v20z" fill="#fff" />
-      <path d="M44 46c4-1 6-4 6-8" stroke="#fff" strokeWidth="3" fill="none" strokeLinecap="round" />
+      <path d="M267 52H757C875.7 52 972 148.3 972 267V757C972 875.7 875.7 972 757 972H267C148.3 972 52 875.7 52 757V267C52 148.3 148.3 52 267 52Z" fill={g(1)} />
+      <path d="M233.1 291.3L630.1 242.6C686.3 235.7 717.9 260.3 724.8 316.6L768.6 672.9C772.1 701.4 763.4 726.6 742.6 748.6L689.7 801.5C671.1 820.1 646.7 831.9 620.6 835.1L304.6 873.9C249 880.8 217.8 856.4 211 800.8L159.9 384.9C153.1 329.3 177.5 298.1 233.1 291.3Z" fill={g(2)} />
+      <path d="M670.6 817.6C664.6 821.3 696.5 789 695.1 755.6C693.7 722.2 709.2 703.5 741.6 699.5C757.5 697.6 765.8 688.7 768.6 672.9C773.8 693.3 764.4 726.6 743.6 748.7C743.6 748.7 699.1 800.1 670.6 817.6Z" fill={g(3)} />
+      <g stroke="#cbb0e4" strokeWidth="13" strokeLinecap="round">
+        <line x1="250.5" y1="441.3" x2="555.2" y2="403.9" />
+        <line x1="262.2" y1="536.6" x2="512.3" y2="505.9" />
+        <line x1="274" y1="632.9" x2="509.2" y2="604" />
+      </g>
+      <path d="M252.6 730.2C302.4 687.5 355.8 673.5 412.8 688.2C445.6 697.5 472.6 705.5 487 706.1L495.4 717.2C478.4 723.9 450.2 720.5 410.9 707.2C360.4 695.2 307.6 702.9 252.6 730.2Z" fill="#8038bd" />
+      <path d="M485 716C489.7 690 503 651.3 525 600C504.3 514.7 522.3 441.3 579 380C627 329.3 685.3 283 754 241C786 219.7 806.3 196.7 815 172C840.3 222.7 848 280.3 838 345C833.3 380.3 810 407.3 768 426L699 454L810 430C788 486.7 746.7 528 686 554C645.3 569.3 611.3 579.7 584 585C556 611 528 653.3 500 712C495.3 719.3 490.3 720.7 485 716Z" fill={g(4)} />
+      <path d="M485 716C489.7 690 503 651.3 525 600C504.3 514.7 522.3 441.3 579 380C627 329.3 685.3 283 754 241C786 219.7 806.3 196.7 815 172C829.7 245.3 807.7 313.7 749 377C693.7 433.7 641.3 489.7 592 545C556 587.7 525.3 643.3 500 712C495.3 719.3 490.3 720.7 485 716Z" fill={g(5)} />
     </svg>
   );
 }

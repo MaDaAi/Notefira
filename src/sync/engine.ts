@@ -217,12 +217,12 @@ const byCreated = (files: RemoteFile[]) => [...files].sort((a, b) => (a.createdT
 /**
  * The "Notefira Sync" folder was deleted from Google Drive after this device had
  * synced with it. Nothing is recreated or uploaded until the user decides
- * (Settings → Cloud sync: start syncing again, or stop).
+ * (Settings → Sync: start syncing again, or stop).
  */
 export class SyncFolderGone extends Error {
   name = "SyncFolderGone";
   constructor() {
-    super("Your “Notefira Sync” folder is no longer in Google Drive. Nothing was uploaded. Choose in Settings → Cloud sync whether to start syncing again.");
+    super("Your “Notefira Sync” folder is no longer in Google Drive. Nothing was uploaded. Choose in Settings → Sync whether to start syncing again.");
   }
 }
 
@@ -750,7 +750,7 @@ async function resolveConflict(drive: DriveApi, root: string, account: string, l
 async function localLibraryFingerprint(): Promise<string> {
   const [folders, decks, docs] = await Promise.all([repo.listFolders(), repo.listDecks(), repo.listDocs()]);
   // includes which notebooks are device-only: switching one changes what may be shared
-  const localOnly = docs.filter((d) => d.localOnly).map((d) => d.id).sort();
+  const localOnly = docs.filter((d) => d.localOnly && !d.scratch).map((d) => d.id).sort();
   return fnv1a(JSON.stringify([sortById(folders), sortById(decks), localOnly]));
 }
 

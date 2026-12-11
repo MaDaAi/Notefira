@@ -176,7 +176,7 @@
 .size-dot.on { background:var(--c-active); }
 .size-dot.on span { background:currentColor; }
 [data-theme="light"] .dock-seg button.on,
-[data-theme="light"] .size-dot.on { background:var(--c-accent-soft); color:var(--c-accent-ink); box-shadow:inset 0 0 0 1px rgba(31,143,174,.4); }
+[data-theme="light"] .size-dot.on { background:var(--c-accent-soft); color:var(--c-accent-ink); box-shadow:inset 0 0 0 1px rgba(106,69,207,.4); }
 
 /* Pen popover: line style and thickness */
 .stroke-settings { display:flex; flex-direction:column; gap:12px; }
@@ -909,4 +909,27 @@
 .pane [contenteditable="true"] {
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* scratch pad: "Not saved" / "Saved" and the Save button in the tab bar */
+.scratch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+  flex: none;
+}
+.scratch-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--c-rail-on);
+  color: var(--c-rail-on-ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.scratch-chip.saved {
+  background: var(--c-surface);
+  color: var(--c-muted);
+  font-weight: 500;
 }

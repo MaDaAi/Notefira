@@ -182,7 +182,8 @@ export function applyTheme(theme: Settings["theme"]) {
 // ---------------------------------------------------------------------------
 // Navigation / workspace
 // ---------------------------------------------------------------------------
-export type Section = "home" | "documents" | "favorites" | "study" | "trash" | "search";
+/** "home" is kept as an alias of the notebook list (older saved sessions and links use it). */
+export type Section = "home" | "documents" | "folders" | "scratch" | "favorites" | "study" | "trash" | "search";
 
 export interface AppState {
   ready: boolean;

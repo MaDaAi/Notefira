@@ -23,32 +23,25 @@ import { PalmRejectionSettings } from "./PalmSettings";
 import { hasInstallPrompt, installSnapshot, isInstalledPwa, manualInstallGuidance, promptInstall, subscribeInstall } from "../pwa";
 
 const SECTIONS = [
-  ["general", "General", "settings"],
-  ["stylus", "Stylus & touch", "pen"],
-  ["toolbar", "Toolbar & pens", "grid"],
-  ["cloud", "Cloud sync", "cloud"],
-  ["backup", "Backup & storage", "box"],
-  ["about", "About", "info"],
+  ["general", "General", "settings", "How Notefira looks, and the paper new notebooks start with."],
+  ["stylus", "Pen & touch", "pen", "How your stylus, fingers and palm are handled while you write."],
+  ["toolbar", "Toolbar", "grid", "Which tools appear in the editor, and in what order."],
+  ["cloud", "Sync", "cloud", "Optional Google Drive sync. Your notebooks always stay on this device too."],
+  ["backup", "Backups", "box", "Save everything to one file, or bring it back from one."],
+  ["about", "About", "info", "Version, licences and the legal bits."],
 ] as const;
 
 export function SettingsDialog() {
   const section = useStore(app, (s) => s.settingsOpen);
   const s = useStore(settingsStore, (x) => x);
+  const [open, setOpen] = useState<string | null>(null);
+  // opening Settings at a section (e.g. from the sync status) unfolds that section
+  useEffect(() => setOpen(section), [section]);
   if (!section) return null;
   const close = () => app.set({ settingsOpen: null });
-  return (
-    <Dialog title="Settings" onClose={close} wide>
-      <div className="settings">
-        <nav className="settings-nav">
-          {SECTIONS.map(([id, label, icon]) => (
-            <button key={id} className={"nav-item" + (section === id ? " on" : "")} onClick={() => app.set({ settingsOpen: id })}>
-              <Icon name={icon} size={18} />
-              <span className="grow">{label}</span>
-            </button>
-          ))}
-        </nav>
-        <div className="settings-body">
-          {section === "general" && (
+  const content = (id: string) => (
+    <>
+          {id === "general" && (
             <>
               <Row label="Appearance">
                 <div className="seg">
@@ -84,7 +77,7 @@ export function SettingsDialog() {
               <InstallRow />
             </>
           )}
-          {section === "stylus" && (
+          {id === "stylus" && (
             <>
               <PalmRejectionSettings />
               <Row label="Pressure sensitivity" hint="Stroke width follows stylus pressure (fountain and brush pens).">
@@ -98,11 +91,33 @@ export function SettingsDialog() {
               </Row>
             </>
           )}
-          {section === "toolbar" && <ToolbarSettings />}
-          {section === "cloud" && <CloudSettings />}
-          {section === "backup" && <BackupSettings />}
-          {section === "about" && <About />}
-        </div>
+          {id === "toolbar" && <ToolbarSettings />}
+          {id === "cloud" && <CloudSettings />}
+          {id === "backup" && <BackupSettings />}
+          {id === "about" && <About />}
+    </>
+  );
+  return (
+    <Dialog title="Settings" onClose={close} sheet>
+      <div className="sheet-secs">
+        {SECTIONS.map(([id, label, icon, desc]) => {
+          const on = open === id;
+          return (
+            <section key={id} className={"acc" + (on ? " open" : "")}>
+              <button className="acc-head" aria-expanded={on} onClick={() => setOpen(on ? null : id)}>
+                <span className="acc-icon">
+                  <Icon name={icon} size={20} />
+                </span>
+                <span className="grow acc-text">
+                  <span className="acc-title">{label}</span>
+                  <span className="acc-desc">{desc}</span>
+                </span>
+                <Icon name="chevronDown" size={18} className="acc-chev" />
+              </button>
+              {on && <div className="acc-body">{content(id)}</div>}
+            </section>
+          );
+        })}
       </div>
     </Dialog>
   );
@@ -160,9 +175,6 @@ function ToolbarSettings() {
   };
   return (
     <>
-      <p className="muted small" style={{ margin: 0 }}>
-        Choose which tools appear in the toolbar and their order.
-      </p>
       {list.map((t, i) => (
         <div key={t} className="set-row">
           <span className="grow">{TOOL_LABELS[t]}</span>
@@ -350,7 +362,7 @@ function CloudSettings() {
               .
             </>
           ) : (
-            <>Google Drive sync isn't available in this version of Notefira yet. Your notebooks are saved on this device; use Backup &amp; storage to keep copies.</>
+            <>Google Drive sync isn't available in this version of Notefira yet. Your notebooks are saved on this device; use Backups to keep copies.</>
           )}
         </div>
       </div>
@@ -504,7 +516,7 @@ function CloudSettings() {
               </a>{" "}
               — that cannot be undone.
             </li>
-            <li>Notebooks on this device are not deleted (use Settings → Backup &amp; storage for that).</li>
+            <li>Notebooks on this device are not deleted (use Settings → Backups for that).</li>
             <li>Other devices signed in to this account stop syncing and ask what to do; they never re-upload by themselves.</li>
           </ul>
         </TypeToConfirm>
@@ -649,7 +661,7 @@ function BackupSettings() {
             <strong>This permanently deletes, on this device:</strong> all notebooks, pages, handwriting, PDFs, images, audio recordings, study sets, folders and settings, and the link to your Google account (you are signed out). <strong>It cannot be undone</strong> — there is no trash for this.
           </p>
           <p>
-            Copies in your Google Drive are <strong>not</strong> deleted: if you sign in again, synced notebooks come back from Drive. To delete those too, first use Settings → Cloud sync → Delete from Drive.
+            Copies in your Google Drive are <strong>not</strong> deleted: if you sign in again, synced notebooks come back from Drive. To delete those too, first use Settings → Sync → Delete from Drive.
           </p>
         </TypeToConfirm>
       )}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { app, useStore, closeTab, goLibrary, persistSession, openDoc } from "../state/store";
+import { app, useStore, closeTab, persistSession, openDoc } from "../state/store";
 import { DocPane } from "./DocPane";
 import { Toolbar } from "./Toolbar";
 import { Icon, AppMark } from "../ui/icons";
@@ -8,6 +8,7 @@ import { useAsync, openMenu } from "../ui/common";
 import * as repo from "../storage/repo";
 import { useLibraryVersion } from "../screens/library/Cover";
 import { releaseSession } from "./session";
+import { closeScratch, leaveEditor, saveScratchNow } from "../services/scratch";
 
 export function Editor() {
   const { tabs, active, split } = useStore(app, (s) => ({ tabs: s.tabs, active: s.active, split: s.split }));
@@ -47,10 +48,12 @@ export function Editor() {
     return () => window.removeEventListener("keydown", k);
   }, [tabs, active]);
 
-  const close = (id: string) => {
+  const close = async (id: string) => {
+    if (titles.get(id)?.scratch) return void (await closeScratch(id));
     closeTab(id);
     if (!app.get().tabs.includes(id)) releaseSession(id);
   };
+  const activeDoc = titles.get(active ?? "");
 
   if (!active) return null;
   const right = split && split !== active ? split : null;
@@ -58,7 +61,7 @@ export function Editor() {
   return (
     <div className="editor">
       <div className="tabbar" role="tablist">
-        <button className="icon-btn tab-home" onClick={() => goLibrary()} aria-label="Library" title="Library">
+        <button className="icon-btn tab-home" onClick={() => void leaveEditor()} aria-label="Library" title="Library">
           <AppMark size={22} />
         </button>
         <div className="tabs">
@@ -92,6 +95,16 @@ export function Editor() {
             );
           })}
         </div>
+        {activeDoc?.scratch && (
+          <div className="scratch-bar">
+            <span className={"scratch-chip" + (activeDoc.scratch === "saved" ? " saved" : "")}>{activeDoc.scratch === "saved" ? "Saved" : "Not saved"}</span>
+            {activeDoc.scratch === "draft" && (
+              <button className="btn small primary" onClick={() => void saveScratchNow(activeDoc.id)}>
+                Save
+              </button>
+            )}
+          </div>
+        )}
         <button
           className={"icon-btn" + (right ? " on" : "")}
           aria-label="Split view"
@@ -102,7 +115,7 @@ export function Editor() {
               persistSession();
               return;
             }
-            const others = (docs ?? []).filter((d) => !d.deletedAt && d.id !== active).sort((a, b) => b.opened - a.opened).slice(0, 10);
+            const others = (docs ?? []).filter((d) => !d.deletedAt && !d.scratch && d.id !== active).sort((a, b) => b.opened - a.opened).slice(0, 10);
             openMenu(e.currentTarget, [
               { heading: "Open side by side" },
               ...others.map((d) => ({ label: d.title, icon: "book", onClick: () => openDoc(d.id, { split: true }) })),

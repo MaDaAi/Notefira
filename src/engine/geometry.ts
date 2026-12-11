@@ -1,4 +1,4 @@
-import type { BoxItem, Item, Stroke } from "../model/types";
+import type { BoxItem, Item, Page, Stroke } from "../model/types";
 import { uid } from "../model/util";
 
 export interface Rect {
@@ -588,4 +588,15 @@ export function projectOnLine(x: number, y: number, ax: number, ay: number, ang:
     dy = Math.sin(ang);
   const t = (x - ax) * dx + (y - ay) * dy;
   return { x: ax + dx * t, y: ay + dy * t, t };
+}
+
+/** The drawn part of a page (an endless scratch canvas) as a page of its own, for previews and image export. */
+export function cropPageToContent(page: Page, margin = 40, minW = 400, minH = 300): Page {
+  const b = unionRect(page.items.map(itemBounds));
+  if (!b) return { ...page, w: Math.min(page.w, minW), h: Math.min(page.h, minH), items: [] };
+  const w = Math.max(minW, b.w + margin * 2),
+    h = Math.max(minH, b.h + margin * 2);
+  const dx = (w - b.w) / 2 - b.x,
+    dy = (h - b.h) / 2 - b.y;
+  return { ...page, w, h, items: page.items.map((i) => translateItem(i, dx, dy)) };
 }

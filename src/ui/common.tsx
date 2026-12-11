@@ -16,6 +16,8 @@ export interface MenuItem {
   heading?: string;
   onClick?: () => void;
   render?: () => ReactNode;
+  /** Opens a second list in place of this one (with a Back row). */
+  submenu?: MenuItem[];
 }
 
 const menuStore = createStore<{ open: { x: number; y: number; items: MenuItem[]; key: number } | null }>({ open: null });
@@ -43,13 +45,18 @@ export function MenuHost() {
   const open = useStore(menuStore, (s) => s.open);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x: 0, y: 0 });
+  const [sub, setSub] = useState<{ label: string; items: MenuItem[] } | null>(null);
+  useLayoutEffect(() => setSub(null), [open?.key]);
+  useEffect(() => {
+    if (sub) ref.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus();
+  }, [sub]);
   useLayoutEffect(() => {
     if (!open || !ref.current) return;
     const r = ref.current.getBoundingClientRect();
     const x = Math.max(8, Math.min(open.x, window.innerWidth - r.width - 8));
     const y = open.y + r.height > window.innerHeight - 8 ? Math.max(8, open.y - r.height - 8) : open.y;
     setPos({ x, y });
-  }, [open]);
+  }, [open, sub]);
   useEffect(() => {
     if (!open) return;
     const menu = ref.current;
@@ -83,9 +90,16 @@ export function MenuHost() {
     };
   }, [open]);
   if (!open) return null;
+  const items = sub ? sub.items : open.items;
   return (
-    <div className="menu" ref={ref} style={{ left: pos.x || open.x, top: pos.y || open.y }} role="menu" aria-label="Actions" key={open.key}>
-      {open.items.map((it, i) =>
+    <div className="menu" ref={ref} style={{ left: pos.x || open.x, top: pos.y || open.y }} role="menu" aria-label={sub ? sub.label : "Actions"} key={open.key}>
+      {sub && (
+        <button role="menuitem" className="menu-back" onClick={() => setSub(null)}>
+          <Icon name="chevronLeft" size={18} />
+          <span className="grow">{sub.label}</span>
+        </button>
+      )}
+      {items.map((it, i) =>
         it.sep ? (
           <hr key={i} />
         ) : it.heading ? (
@@ -103,13 +117,16 @@ export function MenuHost() {
             className={it.danger ? "danger" : ""}
             disabled={it.disabled}
             onClick={() => {
+              if (it.submenu) return setSub({ label: it.label ?? "", items: it.submenu });
               closeMenu();
               it.onClick?.();
             }}
+            aria-haspopup={it.submenu ? "menu" : undefined}
           >
             {it.icon ? <Icon name={it.icon} size={18} /> : <span style={{ width: 18 }} />}
             <span className="grow">{it.label}</span>
             {it.checked && <Icon name="check" size={16} />}
+            {it.submenu && <Icon name="chevronRight" size={16} />}
             {it.kbd && <span className="kbd">{it.kbd}</span>}
           </button>
         ),
@@ -124,7 +141,7 @@ export function MenuHost() {
 const dialogStack: HTMLElement[] = [];
 const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
-export function Dialog({ title, onClose, children, footer, wide, labelledBy }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; labelledBy?: string }) {
+export function Dialog({ title, onClose, children, footer, wide, sheet, labelledBy }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; /** a panel that slides in from the right */ sheet?: boolean; labelledBy?: string }) {
   const generatedId = useId();
   const titleId = labelledBy ?? generatedId;
   const ref = useRef<HTMLDivElement>(null);
@@ -166,8 +183,8 @@ export function Dialog({ title, onClose, children, footer, wide, labelledBy }: {
     };
   }, []);
   return (
-    <div className="scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={ref} tabIndex={-1} className={"dialog" + (wide ? " wide" : "")} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+    <div className={"scrim" + (sheet ? " sheet-scrim" : "")} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={ref} tabIndex={-1} className={"dialog" + (wide ? " wide" : "") + (sheet ? " sheet" : "")} role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="dialog-head">
           <h2 id={titleId}>{title}</h2>
           <button className="icon-btn small" onClick={onClose} aria-label="Close">
@@ -181,9 +198,17 @@ export function Dialog({ title, onClose, children, footer, wide, labelledBy }: {
   );
 }
 
+export interface Choice {
+  label: string;
+  value: string;
+  style?: "primary" | "danger";
+  /** Shown as a colour sample before the label. */
+  swatch?: string;
+}
 interface AskReq {
   id: number;
-  kind: "confirm" | "prompt";
+  kind: "confirm" | "prompt" | "choice";
+  choices?: Choice[];
   title: string;
   message?: string;
   value?: string;
@@ -199,6 +224,11 @@ export function confirmDialog(title: string, message?: string, ok = "OK", danger
 }
 export function promptDialog(title: string, value = "", ok = "Save", message?: string): Promise<string | null> {
   return new Promise((resolve) => askStore.set((s) => ({ list: [...s.list, { id: ++askId, kind: "prompt", title, value, ok, message, resolve }] })));
+}
+
+/** Ask with several answers (Cancel is always offered and resolves to null). */
+export function choiceDialog(title: string, message: string, choices: Choice[]): Promise<string | null> {
+  return new Promise((resolve) => askStore.set((s) => ({ list: [...s.list, { id: ++askId, kind: "choice", title, message, choices, resolve }] })));
 }
 
 export function AskHost() {
@@ -222,14 +252,28 @@ export function AskHost() {
       title={cur.title}
       onClose={() => done(cur.kind === "confirm" ? false : null)}
       footer={
-        <>
-          <button className="btn" onClick={() => done(cur.kind === "confirm" ? false : null)}>
-            Cancel
-          </button>
-          <button className={"btn " + (cur.danger ? "danger" : "primary")} onClick={() => done(cur.kind === "confirm" ? true : val)}>
-            {cur.ok}
-          </button>
-        </>
+        cur.kind === "choice" ? (
+          <>
+            <button className="btn" onClick={() => done(null)}>
+              Cancel
+            </button>
+            {cur.choices!.map((c, i) => (
+              <button key={c.value} className={"btn" + (c.style ? " " + c.style : "")} onClick={() => done(c.value)} autoFocus={i === cur.choices!.length - 1}>
+                {c.swatch && <span className="choice-swatch" style={{ background: c.swatch }} />}
+                {c.label}
+              </button>
+            ))}
+          </>
+        ) : (
+          <>
+            <button className="btn" onClick={() => done(cur.kind === "confirm" ? false : null)}>
+              Cancel
+            </button>
+            <button className={"btn " + (cur.danger ? "danger" : "primary")} onClick={() => done(cur.kind === "confirm" ? true : val)}>
+              {cur.ok}
+            </button>
+          </>
+        )
       }
     >
       {cur.message && <p style={{ margin: 0 }} className="muted">{cur.message}</p>}
@@ -364,40 +408,4 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): { data: T | 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);
   return { ...state, reload: () => setTick((t) => t + 1) };
-}
-
-export function Markdownish({ text }: { text: string }) {
-  // Minimal, safe renderer for AI responses: headings, bullets, bold, paragraphs (no HTML injection).
-  const blocks = text.split(/\n{2,}/);
-  const inline = (s: string) => {
-    const parts = s.split(/(\*\*[^*]+\*\*)/g);
-    return parts.map((p, i) => (p.startsWith("**") && p.endsWith("**") ? <strong key={i}>{p.slice(2, -2)}</strong> : <span key={i}>{p}</span>));
-  };
-  return (
-    <div className="markdown">
-      {blocks.map((b, i) => {
-        const lines = b.split("\n");
-        if (lines.every((l) => /^\s*([-*•]|\d+\.)\s+/.test(l)))
-          return (
-            <ul key={i}>
-              {lines.map((l, j) => (
-                <li key={j}>{inline(l.replace(/^\s*([-*•]|\d+\.)\s+/, ""))}</li>
-              ))}
-            </ul>
-          );
-        const h = /^(#{1,4})\s+(.*)$/.exec(lines[0]);
-        if (h && lines.length === 1) return <h4 key={i}>{inline(h[2])}</h4>;
-        return (
-          <p key={i}>
-            {lines.map((l, j) => (
-              <span key={j}>
-                {inline(l.replace(/^#{1,4}\s+/, ""))}
-                {j < lines.length - 1 && <br />}
-              </span>
-            ))}
-          </p>
-        );
-      })}
-    </div>
-  );
 }

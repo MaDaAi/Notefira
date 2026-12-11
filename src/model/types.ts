@@ -116,7 +116,7 @@ export interface Page {
   h: number;
   bg: Background;
   items: Item[];
-  /** Text recognised from handwriting (AI or OCR) — used by search. */
+  /** Text recognised from handwriting or scanned pages (on-device OCR) — used by search. */
   recognized?: string;
   updated: number;
   /** Integrity checksum of the serialised content. */
@@ -168,6 +168,9 @@ export interface Doc {
   cloudRemoval?: boolean;
   /** Lowest-level conflict marker: set when this doc is a "conflicted copy". */
   conflictOf?: ID;
+  /** A scratch pad, not a notebook: hidden from the library, never synced. "draft" is deleted when it is closed
+   *  (or at the next start) unless the user saves it; "saved" stays until the user deletes it. */
+  scratch?: "draft" | "saved";
 }
 
 export interface SyncIssue {

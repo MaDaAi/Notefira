@@ -1,3 +1,6 @@
+import { cropPageToContent } from "../engine/geometry";
+import { leaveEditor } from "../services/scratch";
+import { matchInkToPaper } from "./tools";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getSession, type DocSession } from "./session";
@@ -146,6 +149,12 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
 
   const vp = vpRef.current;
   const s = session;
+  // the plain black/white pen follows the paper of the notebook in front (white ink on a black scratch pad, and back)
+  const frontPaper = active && s ? s.page(s.doc.pageIds[current] ?? s.doc.pageIds[0])?.bg : undefined;
+  const paperColor = frontPaper?.type === "template" ? frontPaper.paper : "#ffffff";
+  useEffect(() => {
+    if (active && s) matchInkToPaper(paperColor);
+  }, [active, s, paperColor]);
   const page = s ? s.page(s.doc.pageIds[current] ?? s.doc.pageIds[0]) : undefined;
   const bookmarked = !!(s && page && s.doc.bookmarks.includes(page.id));
 
@@ -396,51 +405,77 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
   const moreMenu = (anchor: HTMLElement) => {
     if (!s || !vp) return;
     const cur = s.page(s.doc.pageIds[vp.currentPageIndex])!;
-    openMenu(anchor, [
-      { heading: "Document" },
-      { label: "Rename…", icon: "text", onClick: () => actions.renameDoc(s.doc).then(() => setVersion((x) => x + 1)) },
-      { label: "Change cover…", icon: "palette", onClick: () => setCoverOpen(true) },
-      { label: "Paper template…", icon: "pages", onClick: () => setTplDialog({ mode: "page", index: vp.currentPageIndex }) },
-      { label: s.doc.layout === "vertical" ? "Scroll horizontally" : "Scroll vertically", icon: "move", onClick: () => (s.setDoc({ layout: s.doc.layout === "vertical" ? "horizontal" : "vertical" }, true, "Layout"), setTimeout(() => vpRef.current?.fitWidth(), 30)) },
-      { label: s.doc.favorite ? "Remove from Favourites" : "Add to Favourites", icon: "star", onClick: () => s.setDoc({ favorite: !s.doc.favorite }) },
-      { label: "Version history…", icon: "history", onClick: () => setHistory(true) },
-      { heading: "Pages" },
-      { label: "Add page with template…", icon: "pageAdd", onClick: () => setTplDialog({ mode: "add", index: vp.currentPageIndex + 1 }) },
-      {
-        label: "Insert PDF pages…",
-        icon: "pdf",
-        onClick: async () => {
-          const f = await pickFiles(".pdf", false);
-          if (f[0]) withProgress("Inserting PDF", async () => toast(`Inserted ${await docOps.insertPdfPages(s, f[0], vp.currentPageIndex + 1)} page(s)`, "success"));
-        },
-      },
-      { label: "Duplicate page", icon: "duplicate", onClick: () => s.duplicatePages([cur.id]) },
-      { label: "Rotate page", icon: "rotate", onClick: () => rotatePage(s, cur.id) },
-      {
-        label: "Clear page",
-        icon: "eraser",
-        onClick: async () => {
-          if (await confirmDialog("Clear this page?", "All writing, text and images on this page will be removed. You can undo this.", "Clear", true)) s.setItems(cur.id, [], "Clear page");
-        },
-      },
-      { label: "Delete page", icon: "trash", danger: true, onClick: () => s.deletePages([cur.id]) },
-      { heading: "Study & search" },
-      { label: "Recognise handwriting (searchable)", icon: "wand", onClick: () => withProgress("Recognising", (p) => docOps.indexHandwriting(s, p).then((n) => toast(`Recognised ${n} page(s) — they're now searchable`, "success"))) },
-      { label: "Make scanned pages searchable (OCR)", icon: "search", onClick: () => withProgress("OCR", (p) => docOps.ocrDocument(s, p).then((n) => toast(n ? `OCR finished on ${n} page(s)` : "No scanned pages needed OCR", "success"))) },
-      { label: "Audio recordings", icon: "mic", onClick: () => setPanel("audio") },
-      { label: "Present", icon: "present", kbd: "F5", onClick: () => setPresenting(true) },
-      { heading: "Export" },
-      { label: "Export as PDF", icon: "pdf", onClick: () => actions.exportPdf(docId) },
-      { label: "Export this page as PDF", icon: "pdf", onClick: () => actions.exportPdf(docId, [cur.id]) },
-      { label: "Export this page as image", icon: "image", onClick: () => docOps.exportPageImage(cur, `${s.doc.title} p${vp.currentPageIndex + 1}`) },
-      { label: "Export as Notefira notebook", icon: "download", onClick: () => actions.exportNotebook(docId) },
-      { label: "Print…", icon: "print", kbd: "Ctrl P", onClick: () => actions.print(docId) },
-      { heading: "View" },
-      { label: "Stylus & palm rejection…", icon: "pen", onClick: () => setPalmOpen(true) },
-      { label: "Fit width", icon: "zoomOut", kbd: "Ctrl 0", onClick: () => vp.fitWidth() },
-      { label: "Fit page", icon: "zoomOut", onClick: () => vp.fitPage() },
+    const clearPage = async () => {
+      if (await confirmDialog(s.doc.scratch ? "Clear the canvas?" : "Clear this page?", "All writing, text and images will be removed. You can undo this.", "Clear", true)) s.setItems(cur.id, [], s.doc.scratch ? "Clear canvas" : "Clear page");
+    };
+    const view: MenuItem[] = [
+      { label: s.doc.scratch ? "Back to actual size" : "Fit width", icon: "zoomOut", kbd: "Ctrl 0", onClick: () => vp.fitWidth() },
+      ...(s.doc.scratch ? [] : [{ label: "Fit page", icon: "zoomOut", onClick: () => vp.fitPage() }]),
       { label: "Full screen", icon: "fullscreen", kbd: "F11", onClick: () => toggleFullscreen() },
-      { label: "Open another notebook side by side…", icon: "split", onClick: () => goLibrary("home") },
+    ];
+    // scratch pads: an endless canvas, so only what makes sense for one
+    if (s.doc.scratch)
+      return openMenu(anchor, [
+        { label: "Export as image", icon: "image", onClick: () => docOps.exportPageImage(cropPageToContent(cur), "Scratch pad") },
+        { label: "Clear canvas", icon: "eraser", onClick: clearPage },
+        { sep: true },
+        ...view,
+      ]);
+    openMenu(anchor, [
+      { label: "Rename…", icon: "text", onClick: () => actions.renameDoc(s.doc).then(() => setVersion((x) => x + 1)) },
+      { label: "Paper template…", icon: "pages", onClick: () => setTplDialog({ mode: "page", index: vp.currentPageIndex }) },
+      { label: "Version history…", icon: "history", onClick: () => setHistory(true) },
+      { sep: true },
+      {
+        label: "Page",
+        icon: "pageAdd",
+        submenu: [
+          { label: "Add page with template…", icon: "pageAdd", onClick: () => setTplDialog({ mode: "add", index: vp.currentPageIndex + 1 }) },
+          {
+            label: "Insert PDF pages…",
+            icon: "pdf",
+            onClick: async () => {
+              const f = await pickFiles(".pdf", false);
+              if (f[0]) withProgress("Inserting PDF", async () => toast(`Inserted ${await docOps.insertPdfPages(s, f[0], vp.currentPageIndex + 1)} page(s)`, "success"));
+            },
+          },
+          { label: "Duplicate page", icon: "duplicate", onClick: () => s.duplicatePages([cur.id]) },
+          { label: "Rotate page", icon: "rotate", onClick: () => rotatePage(s, cur.id) },
+          { label: "Clear page", icon: "eraser", onClick: clearPage },
+          { sep: true },
+          { label: "Delete page", icon: "trash", danger: true, onClick: () => s.deletePages([cur.id]) },
+        ],
+      },
+      {
+        label: "Export and print",
+        icon: "download",
+        submenu: [
+          { label: "Whole notebook as PDF", icon: "pdf", onClick: () => actions.exportPdf(docId) },
+          { label: "This page as PDF", icon: "pdf", onClick: () => actions.exportPdf(docId, [cur.id]) },
+          { label: "This page as image", icon: "image", onClick: () => docOps.exportPageImage(cur, `${s.doc.title} p${vp.currentPageIndex + 1}`) },
+          { label: "Notefira notebook file", icon: "download", onClick: () => actions.exportNotebook(docId) },
+          { sep: true },
+          { label: "Print…", icon: "print", kbd: "Ctrl P", onClick: () => actions.print(docId) },
+        ],
+      },
+      {
+        label: "Make searchable",
+        icon: "search",
+        submenu: [
+          { label: "Recognise handwriting", icon: "wand", onClick: () => withProgress("Recognising", (p) => docOps.indexHandwriting(s, p).then((n) => toast(`Recognised ${n} page(s) — they're now searchable`, "success"))) },
+          { label: "Read scanned pages (OCR)", icon: "search", onClick: () => withProgress("OCR", (p) => docOps.ocrDocument(s, p).then((n) => toast(n ? `OCR finished on ${n} page(s)` : "No scanned pages needed OCR", "success"))) },
+        ],
+      },
+      {
+        label: "View",
+        icon: "fullscreen",
+        submenu: [
+          ...view,
+          { label: s.doc.layout === "vertical" ? "Scroll sideways" : "Scroll up and down", icon: "move", onClick: () => (s.setDoc({ layout: s.doc.layout === "vertical" ? "horizontal" : "vertical" }, true, "Layout"), setTimeout(() => vpRef.current?.fitWidth(), 30)) },
+          { label: "Present", icon: "present", kbd: "F5", onClick: () => setPresenting(true) },
+          { label: "Open another notebook alongside…", icon: "split", onClick: () => void leaveEditor("documents") },
+        ],
+      },
     ]);
   };
 
@@ -460,13 +495,16 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
     );
 
   const selRect = sel && vp ? vp.selectionScreenRect() : null;
+  const scratch = !!s?.doc.scratch;
   return (
     <div className={"pane" + (active ? " active" : "")} onPointerDownCapture={onActivate}>
       {active && toolbarLeft && createPortal(
         <div className="doc-head-l">
-          <button className="icon-btn" onClick={() => goLibrary()} aria-label="Home" title="Home (notebook library)">
+          <button className="icon-btn" onClick={() => void leaveEditor()} aria-label="Home" title="Home (notebook library)">
             <Icon name="home" />
           </button>
+          {!scratch && (
+            <>
           <button className={"icon-btn" + (sidebar ? " on" : "")} onClick={() => setSidebar(!sidebar)} aria-label="Page thumbnails" title="Pages, bookmarks & outline">
             <Icon name="sidebar" />
           </button>
@@ -491,6 +529,8 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
           >
             <Icon name="share" />
           </button>
+            </>
+          )}
         </div>,
         toolbarLeft,
       )}
@@ -510,6 +550,8 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
           <button className={"icon-btn" + (zoomPop ? " on" : "")} onClick={(e) => setZoomPop(zoomPop ? null : e.currentTarget.getBoundingClientRect())} aria-label="Zoom" aria-expanded={!!zoomPop} title={vp ? `Zoom (${Math.round((vp.zoom * 72 * 100) / 96)}%)` : "Zoom"}>
             <Icon name="zoomIn" />
           </button>
+          {!scratch && (
+            <>
           <button className={"icon-btn" + (panel === "audio" ? " on" : "") + (recording ? " rec" : "")} onClick={() => setPanel(panel === "audio" ? null : "audio")} aria-label="Audio recording" title="Record audio">
             <Icon name="mic" />
           </button>
@@ -517,6 +559,8 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
             <Icon name="pageAdd" />
           </button>
           <SyncBadge compact />
+            </>
+          )}
           <button className="icon-btn" onClick={(e) => moreMenu(e.currentTarget)} aria-label="More" title="More">
             <Icon name="more" />
           </button>
@@ -524,7 +568,7 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
         toolbarRight,
       )}
       <div className="doc-body">
-        {sidebar && s && <PageSidebar session={s} current={current} onGo={goPage} onAddPage={addPage} tab={sideTab} setTab={setSideTab} />}
+        {sidebar && s && !scratch && <PageSidebar session={s} current={current} onGo={goPage} onAddPage={addPage} tab={sideTab} setTab={setSideTab} />}
         <div className="doc-canvas-wrap">
           <div className="vp" ref={hostRef} tabIndex={0} onDragOver={(e) => e.dataTransfer.types.includes("Files") && e.preventDefault()} onDrop={onDrop} aria-label="Notebook page canvas" />
           {s && (

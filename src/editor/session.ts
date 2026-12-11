@@ -2,6 +2,7 @@
 import type { Doc, ID, Item, Page } from "../model/types";
 import * as repo from "../storage/repo";
 import { uid } from "../model/util";
+import { translateItem } from "../engine/geometry";
 import { log } from "../state/store";
 import { mergeDocContent, mergePage, mergePageIds } from "../model/merge";
 
@@ -140,6 +141,31 @@ export class DocSession {
     const next = { ...p, ...patch, updated: Date.now() };
     if (undoable) this.push({ type: "page", pageId, before: p, after: next, label });
     this.pages.set(pageId, next);
+    this.dirty.add(pageId);
+    this.schedule();
+    this.changed();
+  }
+
+  /**
+   * Grow a page outwards (the endless scratch canvas). Growing left or up moves everything on the page by the
+   * same amount, including the undo/redo history, so undo keeps working. Not itself an undoable step.
+   */
+  extendPage(pageId: ID, e: { left: number; top: number; right: number; bottom: number }) {
+    const p = this.pages.get(pageId);
+    if (!p) return;
+    const shift = (items: Item[]) => (e.left || e.top ? items.map((i) => translateItem(i, e.left, e.top)) : items);
+    const grow = (pg: Page): Page => ({ ...pg, w: pg.w + e.left + e.right, h: pg.h + e.top + e.bottom, items: shift(pg.items) });
+    for (const stack of [this.undoStack, this.redoStack])
+      for (const en of stack) {
+        if (en.type === "items" && en.pageId === pageId) {
+          en.before = shift(en.before);
+          en.after = shift(en.after);
+        } else if (en.type === "page" && en.pageId === pageId) {
+          en.before = grow(en.before);
+          en.after = grow(en.after);
+        }
+      }
+    this.pages.set(pageId, { ...grow(p), updated: Date.now() });
     this.dirty.add(pageId);
     this.schedule();
     this.changed();

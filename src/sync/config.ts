@@ -9,7 +9,7 @@
 //   by opening the site with ?google-test=on (and Google itself still lets only
 //   the listed test users sign in). ?google-test=off switches it back.
 // - Development builds (npm run dev) may override the client ID in
-//   Settings → Cloud sync → Developer settings; production builds ignore that.
+//   Settings → Sync → Developer settings; production builds ignore that.
 
 import { settingsStore } from "../state/store";
 

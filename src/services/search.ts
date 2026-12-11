@@ -34,7 +34,7 @@ export async function searchAll(query: string, limit = 200): Promise<SearchHit[]
   const q = norm(query.trim());
   if (!q) return [];
   const [docs, pages, texts, decks] = await Promise.all([repo.listDocs(), repo.listAllPages(), repo.listAllTexts(), repo.listDecks()]);
-  const live = new Map<ID, Doc>(docs.filter((d) => !d.deletedAt).map((d) => [d.id, d]));
+  const live = new Map<ID, Doc>(docs.filter((d) => !d.deletedAt && !d.scratch).map((d) => [d.id, d]));
   const hits: SearchHit[] = [];
   const pageIndex = (d: Doc, pid: ID) => d.pageIds.indexOf(pid);
   for (const d of live.values()) {

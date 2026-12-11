@@ -1,6 +1,7 @@
 import { createStore } from "../state/store";
 import type { PenKind, StrokeDash, TextEl, ToolId } from "../model/types";
 import { kvGet, kvSet } from "../storage/db";
+import { isDark } from "../model/templates";
 
 export type ShapeTool = "auto" | "line" | "arrow" | "rectangle" | "ellipse" | "triangle";
 
@@ -95,3 +96,24 @@ export const TOOL_KEYS: Partial<Record<string, ToolId>> = {
   i: "image",
   v: "hand",
 };
+
+const INK_BLACK = "#111111",
+  INK_WHITE = "#ffffff";
+const channels = (hex: string) => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+/**
+ * A black or white pen would vanish on paper of the same darkness (a black scratch pad, a white page):
+ * swap it for the other one. Any other colour the user picked is left alone.
+ */
+export function matchInkToPaper(paper: string) {
+  const dark = isDark(paper);
+  const pen = tools.get().pen;
+  const c = channels(pen.color);
+  if (!c) return;
+  if (dark && Math.max(...c) < 0x40) tools.set({ pen: { ...pen, color: INK_WHITE } });
+  else if (!dark && Math.min(...c) > 0xe0) tools.set({ pen: { ...pen, color: INK_BLACK } });
+}

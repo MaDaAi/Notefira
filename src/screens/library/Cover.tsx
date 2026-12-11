@@ -3,6 +3,7 @@ import type { Cover as CoverT, Doc, Page } from "../../model/types";
 import * as db from "../../storage/db";
 import { assetUrl, onChange } from "../../storage/repo";
 import { renderPageToCanvasAsync, canvasToBlob } from "../../engine/render";
+import { cropPageToContent } from "../../engine/geometry";
 
 // Thumbnail cache: docId@rev -> object URL
 const thumbs = new Map<string, string>();
@@ -38,7 +39,7 @@ export async function pageThumb(page: Page, width = 320, key?: string): Promise<
 }
 
 /** Lazily renders the first page of a document when it scrolls into view. */
-export function FirstPageThumb({ doc }: { doc: Doc }) {
+export function FirstPageThumb({ doc, fill }: { doc: Doc; fill?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
@@ -53,9 +54,11 @@ export function FirstPageThumb({ doc }: { doc: Doc }) {
     if (!visible) return;
     let alive = true;
     (async () => {
-      const page = await db.get<Page>("pages", doc.pageIds[0]);
-      if (!page) return;
-      const u = await pageThumb(page, 320, `${doc.id}@${doc.rev}@${page.updated}`);
+      const stored = await db.get<Page>("pages", doc.pageIds[0]);
+      if (!stored) return;
+      // an endless scratch canvas is previewed by what's drawn on it, not the whole (huge) canvas
+      const page = doc.scratch ? cropPageToContent(stored) : stored;
+      const u = await pageThumb(page, 320, `${doc.id}@${doc.rev}@${page.updated}${doc.scratch ? "@crop" : ""}`);
       if (alive) setUrl(u);
     })();
     return () => {
@@ -63,7 +66,7 @@ export function FirstPageThumb({ doc }: { doc: Doc }) {
     };
   }, [visible, doc.id, doc.rev, doc.pageIds[0]]);
   return (
-    <div ref={ref} className="thumb-page">
+    <div ref={ref} className={"thumb-page" + (fill ? " fill" : "")}>
       {url ? <img src={url} alt="" draggable={false} /> : <div className="thumb-skel" />}
     </div>
   );
@@ -95,6 +98,22 @@ export function DocCover({ doc }: { doc: Doc }) {
   return <CoverArt cover={doc.cover} title={doc.title} />;
 }
 
+/** Library card: the notebook's cover (colour and pattern, photo, or its first page), with a ribbon when it's a favourite. */
+export function NotebookCover({ doc }: { doc: Doc }) {
+  return (
+    <div className={"nb-card" + (doc.cover.type === "page" ? " page" : "")}>
+      {doc.cover.type === "page" ? (
+        <div className="nb-cover">
+          <FirstPageThumb doc={doc} fill />
+        </div>
+      ) : (
+        <CoverArt cover={doc.cover} title={doc.title} />
+      )}
+      {doc.favorite && <span className="nb-ribbon" />}
+    </div>
+  );
+}
+
 export function useLibraryVersion() {
   const [v, setV] = useState(0);
   useEffect(
@@ -107,5 +126,5 @@ export function useLibraryVersion() {
   return v;
 }
 
-export const COVER_COLORS = ["#45bfdb", "#1f3b57", "#e4572e", "#f2a541", "#3c9d5d", "#7d6ff0", "#ef6f6c", "#2d2a32", "#c9b79c", "#8fb8de", "#b04b77", "#f5f0e6"];
+export const COVER_COLORS = ["#7a52dc", "#45bfdb", "#e4572e", "#f2a541", "#3c9d5d", "#ef6f6c", "#1f3b57", "#b04b77", "#2d2a32", "#c9b79c", "#8fb8de", "#f5f0e6"];
 export const COVER_PATTERNS: ("plain" | "lines" | "dots" | "wave" | "grid")[] = ["plain", "lines", "dots", "wave", "grid"];

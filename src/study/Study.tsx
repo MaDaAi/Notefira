@@ -31,7 +31,7 @@ export function CardFace({ side }: { side: CardSide }) {
   );
 }
 
-export function StudyScreen({ onMenu }: { onMenu: () => void }) {
+export function StudyScreen() {
   const v = useLibraryVersion();
   const { data: decks } = useAsync(() => repo.listDecks(), [v]);
   const [open, setOpen] = useState<ID | null>(null);
@@ -46,9 +46,6 @@ export function StudyScreen({ onMenu }: { onMenu: () => void }) {
   return (
     <>
       <header className="lib-head">
-        <button className="icon-btn burger" onClick={onMenu} aria-label="Open menu">
-          <Icon name="sidebar" />
-        </button>
         <div className="lib-crumbs grow">
           <h1>Study sets</h1>
         </div>
@@ -74,7 +71,7 @@ export function StudyScreen({ onMenu }: { onMenu: () => void }) {
           <div className="empty">
             <Icon name="cards" size={40} />
             <h3>No study sets yet</h3>
-            <p>Create flashcards here, from a lasso selection in any notebook (“Make flashcard”), or let AI generate them from a notebook.</p>
+            <p>Create a set here and add cards, or select something in a notebook with the lasso and choose “Make flashcard”.</p>
           </div>
         ) : (
           <div className="deck-grid">

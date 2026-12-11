@@ -106,7 +106,7 @@ const INFO: Record<InfoTopic, { title: string; body: string[]; page?: string; li
     body: [
       "Notefira's support happens on GitHub. Ask questions in Discussions, and report bugs or request features in Issues. Posts there are public, so please don't include private notes or personal information.",
       "Use “Help → Export diagnostic log” to save a log file you can attach to a bug report. It lists app events, error messages, your browser version and storage use, and is designed to leave out notebook content — please read it before sending.",
-      "Browser storage can be cleared by your browser or device, so keep your own copies: use Settings → Backup & storage to save a complete backup file regularly.",
+      "Browser storage can be cleared by your browser or device, so keep your own copies: use Settings → Backups to save a complete backup file regularly.",
     ],
     links: [
       { label: "Ask a question (Discussions)", href: DISCUSSIONS_URL },

@@ -211,7 +211,7 @@ export async function importNotefiraBytes(bytes: Uint8Array, folderId: ID | null
 // Full backups
 // ---------------------------------------------------------------------------
 export async function exportBackup(onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
-  const docs = (await repo.listDocs()).filter((d) => !d.deletedAt);
+  const docs = (await repo.listDocs()).filter((d) => !d.deletedAt && d.scratch !== "draft");
   const out: NotefiraFile[] = [];
   for (let i = 0; i < docs.length; i++) {
     onProgress?.(i, docs.length);

@@ -104,7 +104,7 @@ export async function getDoc(id: ID) {
 }
 
 /** Fields owned by the sync engine. An editor holding an older copy of the document must never overwrite them. */
-const SYNC_FIELDS = ["syncedRev", "remoteRev", "remoteId", "syncAccount", "syncIssue", "localOnly", "cloudRemoval"] as const;
+const SYNC_FIELDS = ["syncedRev", "remoteRev", "remoteId", "syncAccount", "syncIssue", "localOnly", "cloudRemoval", "scratch"] as const;
 
 /** Ask sync to move a device-only notebook's Google Drive copy to the Drive trash (only after verifying this device's copy). */
 export async function requestCloudRemoval(id: ID, remove = true) {
@@ -648,4 +648,45 @@ export async function autoPurgeTrash(days = 30) {
   const cutoff = Date.now() - days * 86400000;
   const docs = await listDocs();
   for (const d of docs) if (d.deletedAt && d.deletedAt < cutoff) await purgeDoc(d.id);
+}
+
+// ---------------------------------------------------------------------------
+// Scratch pads: documents kept out of the library and off Google Drive
+// ---------------------------------------------------------------------------
+export const isScratch = (d: Doc | undefined | null) => !!d?.scratch;
+
+/** A new, unsaved scratch pad (one blank page in the user's paper size). */
+export async function createScratch(o: { bg?: Background; w?: number; h?: number } = {}): Promise<Doc> {
+  const { doc, pages } = makeDoc({ ...o, title: "Scratch pad", localOnly: true });
+  const pad: Doc = { ...doc, scratch: "draft", cover: { type: "page" } };
+  await db.writeTx(["docs", "pages"], (w) => {
+    w.put("docs", pad);
+    pages.forEach((p) => w.put("pages", p));
+  });
+  emit("library");
+  return pad;
+}
+
+/** Keep a scratch pad (the only way one is kept). */
+export async function saveScratch(id: ID) {
+  const wrote = await db.readWriteTx<Doc>(["docs"], { store: "docs", key: id }, (cur, w) => {
+    if (!cur || !cur.scratch) return false;
+    w.put("docs", { ...cur, scratch: "saved", updated: Date.now() });
+  });
+  if (wrote) {
+    emit("doc:" + id, false);
+    emit("library");
+  }
+  return wrote;
+}
+
+/** Whether anything has been drawn, typed or placed on a scratch pad. */
+export async function scratchHasContent(doc: Doc) {
+  const list = await db.getAllByIndex<Page>("pages", "docId", doc.id);
+  return doc.pageIds.length > 1 || list.some((p) => Array.isArray(p.items) && p.items.length > 0);
+}
+
+/** Unsaved scratch pads left over from an earlier visit (closed tab, reload, crash) are not kept. */
+export async function purgeDraftScratches(keep: ID[] = []) {
+  for (const d of await listDocs()) if (d.scratch === "draft" && !keep.includes(d.id)) await purgeDoc(d.id);
 }
