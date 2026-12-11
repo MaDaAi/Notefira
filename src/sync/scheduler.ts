@@ -1,11 +1,12 @@
-// Background sync orchestration. A run starts after edits (debounced), when the
-// window or tab comes back into view, every minute while it is visible (every
-// five while hidden), and when the connection returns. Runs never overlap (one
+// Background sync orchestration. A run starts a few seconds after edits, when the
+// window or tab comes back into view or is put away, every 30 seconds while it is
+// visible (every two minutes while hidden), and when the connection returns. On the
+// web, an expiring Google sign-in is renewed on the user's next ordinary click. Runs never overlap (one
 // at a time per tab, one tab at a time), automatic runs keep a minimum gap and
 // wait until the pen has been idle briefly, and failures back off exponentially.
 // Progress is exposed for the UI.
 import { createStore, settingsStore, log, toast } from "../state/store";
-import { auth, getToken, invalidateToken, signOut, AuthRequired, DRIVE_PERMISSION_MESSAGE } from "./google";
+import { auth, getToken, invalidateToken, signOut, AuthRequired, DRIVE_PERMISSION_MESSAGE, preloadGoogleSignIn, renewWebSignIn, webTokenDue } from "./google";
 import { DriveClient } from "./drive";
 import { deleteAllDriveData, restartSync, setBeforeApply, syncOnce, syncSummary, type SyncProgress, type SyncReport, type SyncSummary } from "./engine";
 import { onChange } from "../storage/repo";
@@ -58,9 +59,9 @@ let lastInputAt = 0;
 let pointerDown = false;
 
 /** Automatic runs are at least this far apart (manual "Sync now" is not limited). */
-export const MIN_AUTO_GAP_MS = 20_000;
+export const MIN_AUTO_GAP_MS = 6_000;
 /** Automatic runs wait until the pen or keyboard has been idle this long. */
-export const IDLE_MS = 2_500;
+export const IDLE_MS = 1_500;
 
 export interface TriggerContext {
   now: number;
@@ -100,8 +101,13 @@ export async function refreshSyncState() {
   syncStore.set({ summary, state });
 }
 
+/** How soon after an edit a run starts. */
+export const EDIT_DELAY_MS = 3_000;
+/** How often to look for changes from other devices while Notefira is in view. */
+export const POLL_MS = 30_000;
+
 /** Ask for a run in `delay` ms. An earlier request is never pushed back, so steady editing cannot postpone sync forever. */
-export function scheduleSync(delay = 8000) {
+export function scheduleSync(delay = EDIT_DELAY_MS) {
   if (!auth.get().account) return;
   void refreshSyncState();
   const at = Date.now() + delay;
@@ -123,9 +129,10 @@ async function withSyncLock(fn: () => Promise<void>) {
   });
 }
 
-export async function syncNow(manual = false): Promise<void> {
+/** `urgent`: an automatic run that skips the short waits (Notefira is being put away), still honouring auto-sync off and the other checks. */
+export async function syncNow(manual = false, urgent = false): Promise<void> {
   if (running) return running;
-  const wait = autoSyncWait({ now: Date.now(), manual, pointerDown, lastInputAt, lastRunStartedAt });
+  const wait = urgent ? 0 : autoSyncWait({ now: Date.now(), manual, pointerDown, lastInputAt, lastRunStartedAt });
   if (wait > 0) {
     scheduleSync(wait);
     return;
@@ -177,7 +184,7 @@ export async function syncNow(manual = false): Promise<void> {
         if (rep.errors.length) log("warn", `Sync finished with ${rep.errors.length} error(s)`);
         if (rep.deferred || rep.errors.length) {
           clearTimeout(timer);
-          timer = setTimeout(() => void syncNow(), rep.deferred ? 3000 : 60_000);
+          timer = setTimeout(() => void syncNow(), rep.deferred ? 3000 : 20_000);
         }
       });
     } catch (e: any) {
@@ -196,7 +203,7 @@ export async function syncNow(manual = false): Promise<void> {
       syncStore.set({ state: offline ? "offline" : "error", error: msg, progress: null });
       log("error", "Sync failed" + (e?.status ? ` (HTTP ${e.status})` : ""));
       if (!(e instanceof AuthRequired) && !permission) {
-        const delay = Math.min(10 * 60_000, 5000 * 2 ** Math.min(failures, 7));
+        const delay = Math.min(2 * 60_000, 4000 * 2 ** Math.min(failures, 6));
         clearTimeout(timer);
         timer = setTimeout(() => void syncNow(), delay);
       }
@@ -263,8 +270,20 @@ export async function startSyncScheduler() {
     void refreshSyncState();
   });
   onChange((topic) => {
-    if (topic === "library" || topic === "decks" || topic.startsWith("recordings:")) scheduleSync(10_000);
+    if (topic === "library" || topic === "decks" || topic.startsWith("recordings:")) scheduleSync(EDIT_DELAY_MS);
   });
+  // web: renew an expiring Google sign-in on an ordinary click (never on the page you're writing on)
+  preloadGoogleSignIn();
+  auth.subscribe(() => preloadGoogleSignIn());
+  window.addEventListener(
+    "click",
+    (e) => {
+      const t = e.target as Element | null;
+      if (!e.isTrusted || t?.closest?.(".vp, input, textarea, [contenteditable]")) return;
+      if (webTokenDue()) void renewWebSignIn();
+    },
+    { capture: true, passive: true },
+  );
   window.addEventListener("online", () => scheduleSync(1500));
   window.addEventListener("offline", () => void refreshSyncState());
   // handwriting in progress: automatic runs wait until the pen is idle
@@ -274,14 +293,16 @@ export async function startSyncScheduler() {
   window.addEventListener("keydown", input, { capture: true, passive: true });
   // coming back to Notefira: look for changes made on other devices
   const returned = () => {
-    if (document.visibilityState === "visible" && Date.now() - lastRunStartedAt > 15_000) scheduleSync(800);
+    if (document.visibilityState === "visible" && Date.now() - lastRunStartedAt > 5_000) scheduleSync(300);
+    // put away (another app, tab closed, iPad locked): send what's waiting while there's still time
+    if (document.visibilityState === "hidden") void syncNow(false, true).catch(() => {});
   };
   document.addEventListener("visibilitychange", returned);
   window.addEventListener("focus", returned);
   let ticks = 0;
   setInterval(() => {
     ticks++;
-    if (document.visibilityState === "visible" || ticks % 5 === 0) scheduleSync(0);
-  }, 60_000);
+    if (document.visibilityState === "visible" || ticks % 4 === 0) scheduleSync(0);
+  }, POLL_MS);
   if (auth.get().account) scheduleSync(2500);
 }

@@ -83,8 +83,22 @@ function loadGis(): Promise<any> {
   return gisPromise;
 }
 
+/** Load Google's sign-in script ahead of time, so a renewal started by a click can open Google's window straight away. */
+export function preloadGoogleSignIn() {
+  if (isTauri() || !auth.get().account) return;
+  try {
+    clientId();
+  } catch {
+    return;
+  }
+  loadGis().catch(() => {});
+}
+
 function webToken(prompt: "" | "consent" | "select_account", hint?: string): Promise<{ access_token: string; expires_in: number; scope?: string }> {
-  return loadGis().then(
+  // already loaded: ask Google in this same turn of the event loop, so the browser still counts the user's click
+  const g = (window as any).google;
+  const ready: Promise<any> = g?.accounts?.oauth2 ? Promise.resolve(g) : loadGis();
+  return ready.then(
     (google) =>
       new Promise((resolve, reject) => {
         const client = google.accounts.oauth2.initTokenClient({
@@ -219,6 +233,51 @@ export async function getToken(): Promise<string> {
     auth.set({ needsReconnect: true });
     throw e instanceof AuthRequired ? e : new AuthRequired((e as Error)?.message);
   }
+}
+
+/** Renew this long before the token runs out, so sync never stops to wait. */
+export const RENEW_AHEAD_MS = 10 * 60_000;
+let renewing: Promise<boolean> | null = null;
+let lastRenewAttempt = 0;
+
+/** Whether the web sign-in should be renewed now (expired or about to). */
+export function webTokenDue(now = Date.now()): boolean {
+  if (isTauri() || !auth.get().account) return false;
+  return !token || token.exp - now < RENEW_AHEAD_MS;
+}
+
+/**
+ * Web: renew Google access without asking again. Called from an ordinary click (never while writing), because
+ * browsers only let Google open its brief sign-in window in answer to a click. For an account that already allowed
+ * Notefira, Google closes that window by itself: no account picker, no consent screen, no Reconnect button.
+ * Returns true when a fresh token was stored.
+ */
+export function renewWebSignIn(force = false): Promise<boolean> {
+  if (renewing) return renewing;
+  const acc = auth.get().account;
+  if (!acc || isTauri() || !navigator.onLine || (!force && !webTokenDue())) return Promise.resolve(false);
+  // a refused or failed renewal is not retried on every click
+  if (!force && Date.now() - lastRenewAttempt < 45_000) return Promise.resolve(false);
+  lastRenewAttempt = Date.now();
+  renewing = webToken("", acc.email)
+    .then(async (t) => {
+      if (!hasDriveScope(t.scope)) {
+        auth.set({ needsReconnect: true });
+        return false;
+      }
+      storeToken(t);
+      auth.set({ needsReconnect: false });
+      const { scheduleSync } = await import("./scheduler");
+      scheduleSync(300);
+      return true;
+    })
+    .catch(() => {
+      // Google wants the user to choose again (signed out of Google, access removed): the Reconnect button stays
+      if (!token || token.exp <= Date.now()) auth.set({ needsReconnect: true });
+      return false;
+    })
+    .finally(() => (renewing = null));
+  return renewing;
 }
 
 export function invalidateToken() {
