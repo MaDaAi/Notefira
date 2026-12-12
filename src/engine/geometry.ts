@@ -350,6 +350,11 @@ export function scribbleTargets(items: Item[], scribble: number[], width: number
       touched = strokeHitBySegment(it, scribble[i * 3], scribble[i * 3 + 1], scribble[i * 3 + 3], scribble[i * 3 + 4], width / 2);
     }
     if (!touched) continue;
+    // shading inside a drawn outline (a closed loop, the scrub within its box give or take a little overshoot) is drawing, not erasing
+    const sb = strokeBounds(it), over = Math.max(width * 3, 6);
+    const q = it.pts, last = q.length - 3;
+    const loop = it.closed || Math.hypot(q[0] - q[last], q[1] - q[last + 1]) < Math.max(sb.w, sb.h) * 0.15;
+    if (loop && sb.w > 24 && sb.h > 24 && b.x >= sb.x - over && b.y >= sb.y - over && b.x + b.w <= sb.x + sb.w + over && b.y + b.h <= sb.y + sb.h + over) continue;
     const p = it.pts, m = p.length / 3;
     let inside = 0;
     for (let i = 0; i < m; i++) if (pointInRect(p[i * 3], p[i * 3 + 1], area, 0)) inside++;

@@ -291,7 +291,8 @@ export function validateItem(it: any): it is Item {
         (it.align === undefined || oneOf(it.align, ["left", "center", "right"])) &&
         (it.bg === undefined || isColor(it.bg)) &&
         (it.link === undefined || (isStr(it.link, 4096) && isSafeLinkUrl(it.link))) &&
-        optNum(it.t0)
+        optNum(it.t0) &&
+        optBool(it.erasable)
       );
     case "image":
       return isBox(it) && isId(it.asset) && (it.crop === undefined || (it.crop && [it.crop.x, it.crop.y, it.crop.w, it.crop.h].every(isNum))) && optNum(it.t0);

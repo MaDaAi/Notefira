@@ -46,6 +46,10 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
   const st = useStore(tools, (s) => s);
   const settings = useStore(settingsStore, (s) => s);
   const [pop, setPop] = useState<Pop | null>(null);
+  // tapping the active tool in the top bar again hides its options bar (and tapping again brings it back)
+  const [dockHidden, setDockHidden] = useState(false);
+  const kindOfDock = st.tool === "highlighter" ? "pen" : st.tool;
+  useEffect(() => setDockHidden(false), [kindOfDock]); // a different tool (keyboard, lasso after paste) shows its bar again
   const tapeOn = st.tool === "highlighter" && st.highlighter.straight && st.highlighter.opacity >= 0.55;
   const pencilOn = st.tool === "pen" && st.pen.pen === "pencil";
   const inkTool = st.tool === "pen" || st.tool === "highlighter";
@@ -83,7 +87,13 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
   const clickExtra = (t: ToolId, e: React.MouseEvent<HTMLElement>) => {
     if (t === "image") return onImage();
     if (t === "elements") return onElements();
-    if (st.tool === t && (t === "eraser" || t === "lasso")) return openSettings(e);
+    const active = st.tool === t || (t === "pen" && inkTool);
+    if (active && (t === "pen" || t === "eraser" || t === "shapes")) {
+      setPop(null);
+      return setDockHidden((h) => !h);
+    }
+    if (st.tool === t && t === "lasso") return openSettings(e);
+    setDockHidden(false);
     setTool(t);
   };
   const saveColor = (slot: number, color: string) => {
@@ -109,11 +119,11 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
   return <>
     {centerTarget && createPortal(
       <div className="general-tools" role="group" aria-label="Editing tools">
-        {GENERAL_TOOLS.map(({ id, icon, label }) => <ToolButton key={id} icon={icon} label={id === "lasso" ? "Selection (tap again for options)" : label} caret={id === "lasso"} on={id === "ruler" ? st.ruler : st.tool === id} onClick={(e) => clickExtra(id, e)} />)}
+        {GENERAL_TOOLS.map(({ id, icon, label }) => <ToolButton key={id} icon={icon} label={id === "lasso" ? "Selection (tap again for options)" : id === "pen" || id === "eraser" || id === "shapes" ? `${label} (tap again to ${dockHidden ? "show" : "hide"} its options)` : label} caret={id === "lasso"} on={id === "ruler" ? st.ruler : st.tool === id || (id === "pen" && inkTool)} onClick={(e) => clickExtra(id, e)} />)}
       </div>,
       centerTarget,
     )}
-    {dock && <div className="drawing-dock tools-main" role="toolbar" aria-label={dock === "eraser" ? "Eraser options" : dock === "shapes" ? "Shape options" : "Drawing controls"}>
+    {dock && !dockHidden && <div className="drawing-dock tools-main" role="toolbar" aria-label={dock === "eraser" ? "Eraser options" : dock === "shapes" ? "Shape options" : "Drawing controls"}>
       {dock === "ink" && <>
       <ToolButton icon="pen" label="Pen" caret on={st.tool === "pen" && !pencilOn} ink={st.pen.color} onClick={(e) => pickPen(st.pen.pen === "pencil" ? "ballpoint" : st.pen.pen, e)} />
       <ToolButton icon="pencil" label="Pencil" caret on={pencilOn} ink={st.pen.color} onClick={(e) => pickPen("pencil", e)} />
@@ -270,7 +280,10 @@ function GraphSettings() {
   };
   const xBoth = kind === "graph-half" || kind === "graph-four";
   const yBoth = kind === "graph-four";
-  const range = (max: number, both: boolean) => (both ? `−${max} to ${max}` : `0 to ${max}`);
+  const range = (max: number, both: boolean, pi = false) => {
+    const m = pi ? (max === 1 ? "π" : `${max}π`) : String(max);
+    return both ? `−${m} to ${m}` : `0 to ${m}`;
+  };
   return (
     <div className="tool-settings graph-settings">
       <strong>{GRAPH_KINDS.find((k) => k.kind === kind)?.label.replace("Graph: ", "Graph · ") ?? "Graph"}</strong>
@@ -282,15 +295,23 @@ function GraphSettings() {
             <span>Grid</span>
             <i />
           </button>
+          <button className={`settings-toggle${g.labels !== false ? " on" : ""}`} role="switch" aria-checked={g.labels !== false} onClick={() => set({ labels: g.labels === false })}>
+            <span>Numbers</span>
+            <i />
+          </button>
+          <button className={`settings-toggle${g.piX ? " on" : ""}`} role="switch" aria-checked={!!g.piX} onClick={() => set({ piX: !g.piX })} title="Count the x axis in π: π/2, π, 3π/2, 2π…">
+            <span>x axis in π</span>
+            <i />
+          </button>
           <label className="graph-scale">
-            <span>x axis goes to</span>
+            <span>{g.piX ? "x axis goes to (× π)" : "x axis goes to"}</span>
             <input type="number" inputMode="decimal" min="0" step="any" defaultValue={g.xMax} key={"x" + g.xMax} onBlur={(e) => set({ xMax: num(e.target.value, g.xMax) })} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="x axis goes to" />
           </label>
           <label className="graph-scale">
             <span>y axis goes to</span>
             <input type="number" inputMode="decimal" min="0" step="any" defaultValue={g.yMax} key={"y" + g.yMax} onBlur={(e) => set({ yMax: num(e.target.value, g.yMax) })} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="y axis goes to" />
           </label>
-          <p className="tool-setting-hint">x: {range(g.xMax, xBoth)} · y: {range(g.yMax, yBoth)}. Drag on the page to size the graph, or tap for a standard size.</p>
+          <p className="tool-setting-hint">x: {range(g.xMax, xBoth, !!g.piX)} · y: {range(g.yMax, yBoth)}. Drag on the page to size the graph, or tap for a standard size.</p>
         </>
       )}
     </div>

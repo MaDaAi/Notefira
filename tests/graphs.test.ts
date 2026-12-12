@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { graphItems, graphPreview, niceStep, type GraphKind, type GraphOptions } from "../src/engine/graphs";
+import { fmtPi, graphItems, graphPreview, niceStep, type GraphKind, type GraphOptions } from "../src/engine/graphs";
 import { validateItem } from "../src/model/format";
 import type { Stroke, TextEl } from "../src/model/types";
 
@@ -119,13 +119,20 @@ describe("scale and labels", () => {
     expect(all).toContain("0.3");
     expect(all).not.toContain("0.30000000000000004");
   });
-  it("puts the end tick at exactly max when max is not a multiple of the step", () => {
+  it("puts the end tick at max, a padding before the arrow tip, when max is not a multiple of the step", () => {
     const items = graphItems(base({ kind: "quadrant1", xMax: 13, yMax: 13, x0: 0, y0: 0, x1: 400, y1: 400 }));
     expect(labels(items)).toContain("13");
     const xs = strokes(items)
       .filter((s) => s.pts.length === 6 && xy(s)[0] === xy(s)[2])
       .map((s) => xy(s)[0]);
-    expect(Math.max(...xs)).toBe(400);
+    const last = Math.max(...xs);
+    expect(last).toBeLessThan(400); // strictly inside the box
+    const arrLen = 400 - last; // the arrow tip is on the box edge, so this is the room left for it
+    expect(arrLen).toBeGreaterThanOrEqual(10);
+    // the arrowhead itself is shorter than the gap
+    const [xa] = strokes(items);
+    const head = strokes(items).filter((s) => s.pts.length >= 9 && xy(s).some((v, i) => i % 2 === 0 && v === xa.pts[3]));
+    for (const h of head) for (let i = 0; i < h.pts.length; i += 3) expect(h.pts[i]).toBeGreaterThanOrEqual(last);
   });
   it("labels never overlap on a crowded axis", () => {
     const items = graphItems(base({ kind: "quadrant1", x0: 0, y0: 0, x1: 120, y1: 120, xMax: 1000000, yMax: 1000000 }));
@@ -139,8 +146,25 @@ describe("scale and labels", () => {
     expect(() => graphItems(base({ xMax: 1e12, yMax: 0 }))).not.toThrow();
     expect(graphItems(base({ xMax: 1e12 })).length).toBeLessThan(150);
   });
-  it("labels:false leaves no text", () => {
-    expect(texts(graphItems(base({ labels: false }))).length).toBe(0);
+  it("labels:false leaves no text and the same strokes", () => {
+    for (const kind of ["quadrant1", "half", "four", "axes3d"] as GraphKind[]) {
+      const on = graphItems(base({ kind, grid: true }));
+      const off = graphItems(base({ kind, grid: true, labels: false }));
+      expect(texts(off).length).toBe(0);
+      expect(strokes(off).map(xy)).toEqual(strokes(on).map(xy));
+    }
+  });
+  it("every text item is erasable and still valid", () => {
+    for (const kind of ["quadrant1", "half", "four", "axes3d"] as GraphKind[])
+      for (const piX of [false, true]) {
+        const t = texts(graphItems(base({ kind, piX })));
+        expect(t.length).toBeGreaterThan(0);
+        for (const e of t) {
+          expect(e.erasable).toBe(true);
+          expect(validateItem(e)).toBe(true);
+        }
+      }
+    expect(validateItem({ ...texts(graphItems(base()))[0], erasable: "yes" })).toBe(false);
   });
   it("font size scales but stays within 7..14", () => {
     const small = texts(graphItems(base({ x1: 140, y1: 140 })))[0].size;
@@ -151,16 +175,79 @@ describe("scale and labels", () => {
   });
 });
 
+describe("fmtPi", () => {
+  it("writes quarters of pi as fractions", () => {
+    expect(fmtPi(0)).toBe("0");
+    expect(fmtPi(0.25)).toBe("π/4");
+    expect(fmtPi(0.5)).toBe("π/2");
+    expect(fmtPi(0.75)).toBe("3π/4");
+    expect(fmtPi(1)).toBe("π");
+    expect(fmtPi(1.5)).toBe("3π/2");
+    expect(fmtPi(2)).toBe("2π");
+    expect(fmtPi(-0.5)).toBe("-π/2");
+    expect(fmtPi(-2)).toBe("-2π");
+    expect(fmtPi(2.3)).toBe("2.3π");
+  });
+});
+
+describe("x axis in multiples of pi", () => {
+  it("xMax 2 runs to 2π with pi labels on the x axis only", () => {
+    const l = labels(graphItems(base({ piX: true, xMax: 2, yMax: 10 })));
+    expect(l).toContain("2π");
+    expect(l).toContain("-2π");
+    expect(l).toContain("10"); // y stays decimal
+    const xl = l.filter((t) => t.includes("π"));
+    expect(xl.length).toBeGreaterThan(2);
+    for (const t of xl) expect(t).toMatch(/^-?(\d*π(\/\d)?)$/);
+  });
+  it("ticks sit at quarter steps", () => {
+    const items = graphItems(base({ kind: "quadrant1", piX: true, xMax: 2, x0: 0, y0: 0, x1: 800, y1: 300 }));
+    const l = labels(items);
+    expect(l).toContain("2π");
+    expect(l.some((t) => t === "π" || t === "π/2")).toBe(true);
+  });
+  it("is valid and has no overlapping text", () => {
+    for (const kind of ["quadrant1", "half", "four"] as const)
+      for (const [xMax, yMax] of [[1, 5], [2, 2], [4, 10], [2.3, 3], [8, 8]]) {
+        const items = graphItems({ ...base({ kind, x0: 0, y0: 0, x1: 300, y1: 240, grid: true, xMax, yMax, piX: true }) });
+        for (const it of items) expect(validateItem(it)).toBe(true);
+        const tx = texts(items);
+        for (let i = 0; i < tx.length; i++)
+          for (let j = i + 1; j < tx.length; j++) {
+            const a = tx[i], b = tx[j];
+            const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+            expect(overlap, `${kind} ${xMax}/${yMax}: "${a.text}" overlaps "${b.text}"`).toBe(false);
+          }
+      }
+  });
+});
+
 describe("grid", () => {
   it("grid adds thin translucent lines, off adds none", () => {
     const off = graphItems(base({ grid: false }));
     const on = graphItems(base({ grid: true }));
     expect(on.length).toBeGreaterThan(off.length);
     expect(labels(on)).toEqual(labels(off));
-    const thin = strokes(on).filter((s) => s.opacity === 0.22);
+    const thin = strokes(on).filter((s) => s.opacity === 0.16);
     expect(thin.length).toBe(on.length - off.length);
-    expect(thin.every((s) => s.width === Math.max(0.3, 2 * 0.35))).toBe(true);
+    expect(thin.every((s) => s.width === Math.max(0.3, Math.min(0.8, 2 * 0.25)))).toBe(true);
     expect(strokes(off).every((s) => s.opacity === undefined)).toBe(true);
+  });
+  it("grid lines end at the last tick, not at the box edge", () => {
+    for (const kind of ["quadrant1", "half", "four"] as GraphKind[]) {
+      const items = graphItems(base({ kind, grid: true }));
+      const grid = strokes(items).filter((s) => s.opacity === 0.16);
+      expect(grid.length).toBeGreaterThan(0);
+      for (const g of grid) {
+        const p = xy(g);
+        for (let i = 0; i < p.length; i += 2) {
+          expect(p[i]).toBeGreaterThanOrEqual(100);
+          expect(p[i]).toBeLessThan(400);
+          expect(p[i + 1]).toBeGreaterThan(100);
+          expect(p[i + 1]).toBeLessThanOrEqual(300);
+        }
+      }
+    }
   });
   it("big scales stay small", () => {
     for (const kind of ["quadrant1", "half", "four"] as GraphKind[]) {

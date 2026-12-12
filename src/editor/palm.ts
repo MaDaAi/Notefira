@@ -159,6 +159,11 @@ export class PalmGuard {
     return role;
   }
 
+  /** A first finger came down: every touch still remembered lost its lift and is forgotten. */
+  forgetTouches() {
+    this.touches.clear();
+  }
+
   touchUp(id: number) {
     this.touches.delete(id);
   }
@@ -234,7 +239,10 @@ export function trackPenActivity(target: Window = window) {
   if (tracking) return;
   tracking = true;
   const opts = { capture: true, passive: true } as const;
-  target.addEventListener("pointerdown", (e) => e.pointerType === "pen" && palmGuard.pen("down", e.pointerId, e.clientX, e.clientY, e.timeStamp), opts);
+  target.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "pen") palmGuard.pen("down", e.pointerId, e.clientX, e.clientY, e.timeStamp);
+    else if (e.pointerType === "touch" && e.isPrimary) palmGuard.forgetTouches(); // no other finger is down
+  }, opts);
   target.addEventListener("pointermove", (e) => e.pointerType === "pen" && palmGuard.pen(e.buttons ? "move" : "hover", e.pointerId, e.clientX, e.clientY, e.timeStamp), opts);
   // touches are forgotten wherever they lift, even off the page
   target.addEventListener("pointerup", (e) => (e.pointerType === "pen" ? palmGuard.pen("up", e.pointerId, e.clientX, e.clientY, e.timeStamp) : e.pointerType === "touch" && palmGuard.touchUp(e.pointerId)), opts);

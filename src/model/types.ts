@@ -54,6 +54,8 @@ export interface TextEl {
   bg?: string;
   link?: string;
   t0?: number;
+  /** A small label that behaves like ink (graph numbers): the eraser removes it. */
+  erasable?: boolean;
 }
 
 export interface ImageEl {

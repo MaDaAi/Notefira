@@ -26,6 +26,7 @@ export class DocSession {
   private removed = new Set<ID>();
   private docDirty = false;
   private timer: any = null;
+  private reloadRetry: any = null;
   private saving: Promise<void> | null = null;
   private subs = new Set<() => void>();
   refs = 0;
@@ -317,7 +318,11 @@ export class DocSession {
   }
 
   // ------------------------------------------------------------------ saving
+  /** Counts every edit, so a reload that read storage before an edit can tell it is out of date. */
+  private edits = 0;
+
   private schedule() {
+    this.edits++;
     this.journal();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), 450);
@@ -423,11 +428,18 @@ export class DocSession {
    * only touches this device's own changes (see `revert`), so undo here never
    * removes strokes that came from elsewhere.
    */
-  async reloadFromStorage() {
+  async reloadFromStorage(): Promise<void> {
+    const e0 = this.edits;
     const doc = await repo.getDoc(this.doc.id);
     if (!doc) return;
     const loaded = await repo.loadPages(doc);
-    if (this.hasUnsaved) return; // edited meanwhile: the next save merges instead
+    // written to or saving meanwhile: what was read may be older than what's on screen. Try again shortly
+    // (the save itself merges the other device's changes, so nothing is lost either way)
+    if (this.hasUnsaved || this.saving || this.edits !== e0) {
+      clearTimeout(this.reloadRetry);
+      this.reloadRetry = setTimeout(() => void this.reloadFromStorage(), 700);
+      return;
+    }
     this.doc = doc;
     this.pages = loaded.pages;
     this.base = { doc, pages: new Map(loaded.pages) };

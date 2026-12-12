@@ -19,7 +19,7 @@ export interface ToolState {
   /** "stroke" removes whole strokes; "precision" (shown as Standard) erases generously; "exact" (Precise) cuts exactly under the eraser. */
   eraser: { mode: "stroke" | "precision" | "exact"; size: number; highlighterOnly: boolean };
   /** `filled`: closed shapes get a light fill of their colour. `graph`: settings for the graph shapes (axes run -max..max where they go negative). */
-  shapes: { kind: ShapeTool; color: string; width: number; fill: string | null; filled: boolean; graph: { grid: boolean; xMax: number; yMax: number } };
+  shapes: { kind: ShapeTool; color: string; width: number; fill: string | null; filled: boolean; graph: { grid: boolean; xMax: number; yMax: number; labels: boolean; piX: boolean } };
   /** select: "touch" = anything the lasso touches (default); "enclose" = only items fully circled. */
   lasso: { mode: "freeform" | "rect"; select?: "touch" | "enclose" };
   text: Pick<TextEl, "font" | "size" | "color" | "bold" | "italic" | "underline" | "align">;
@@ -33,7 +33,7 @@ export const tools = createStore<ToolState>({
   pen: { pen: "ballpoint", color: "#130d0c", width: 1.8, stabilization: 0.45, dash: "solid" },
   highlighter: { color: "#ffe14d", width: 14, straight: false, opacity: 0.38, stabilization: 0.35 },
   eraser: { mode: "stroke", size: 10, highlighterOnly: false },
-  shapes: { kind: "auto", color: "#130d0c", width: 1.8, fill: null, filled: true, graph: { grid: true, xMax: 10, yMax: 10 } },
+  shapes: { kind: "auto", color: "#130d0c", width: 1.8, fill: null, filled: true, graph: { grid: true, xMax: 10, yMax: 10, labels: true, piX: false } },
   lasso: { mode: "freeform", select: "touch" },
   text: { font: "sans", size: 16, color: "#130d0c", bold: false, italic: false, underline: false, align: "left" },
   ruler: false,

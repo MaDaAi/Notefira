@@ -491,7 +491,7 @@ export function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke, usePressure
     ctx.lineJoin = "round";
     ctx.stroke(path);
   } else if (s.shape) {
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = alpha * (s.opacity ?? 1); // graph grid lines are faint shapes
     if (s.fill) {
       ctx.fillStyle = s.fill;
       ctx.fill(path);

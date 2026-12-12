@@ -44,3 +44,40 @@ describe("shape fill", () => {
     expect(shapeFill("not a colour")).toMatch(/^#[0-9a-f]{8}$/i);
   });
 });
+
+describe("shape stroke opacity", () => {
+  it("drawStroke applies a shape's opacity (graph grid is faint) and keeps full strength otherwise", async () => {
+    class FakePath {
+      moveTo() {}
+      lineTo() {}
+      closePath() {}
+      addPath() {}
+      rect() {}
+      arc() {}
+      bezierCurveTo() {}
+      quadraticCurveTo() {}
+    }
+    (globalThis as any).Path2D ??= FakePath;
+    const { drawStroke } = await import("../src/engine/render");
+    const run = (opacity: number | undefined, alpha?: number) => {
+      const seen: number[] = [];
+      const ctx: any = {
+        globalAlpha: 1,
+        save() {},
+        restore() {},
+        setLineDash() {},
+        fill() {
+          seen.push(ctx.globalAlpha);
+        },
+        stroke() {
+          seen.push(ctx.globalAlpha);
+        },
+      };
+      drawStroke(ctx, { id: "s", kind: "stroke", pen: "ballpoint", color: "#000000", width: 1, pts: [0, 0, 0.5, 100, 0, 0.5], shape: true, opacity } as any, true, alpha);
+      return seen;
+    };
+    expect(run(0.16)).toEqual([0.16]);
+    expect(run(0.5, 0.5)).toEqual([0.25]);
+    expect(run(undefined)).toEqual([1]);
+  });
+});

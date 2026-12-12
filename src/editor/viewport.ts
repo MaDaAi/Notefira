@@ -54,6 +54,35 @@ function fillHit(s: Stroke, ax: number, ay: number, bx: number, by: number): boo
   return pointInPolygon(ax, ay, poly) || pointInPolygon(bx, by, poly) || pointInPolygon((ax + bx) / 2, (ay + by) / 2, poly);
 }
 
+/**
+ * Which live (still drawing) Auto shapes to show: closed shapes, and a line only once the hand-drawn
+ * path really is straight. Half-drawn circles and boxes otherwise flash up as lines or zig-zags first.
+ */
+function steadyLiveShape(shp: { xy: number[]; closed: boolean; kind?: string } | null, pts: number[]): { xy: number[]; closed: boolean } | null {
+  if (!shp) return null;
+  if (shp.closed) return shp;
+  if (shp.xy.length !== 4) return null; // open polylines (arrows, zig-zags) only when the pen lifts
+  const [x0, y0, x1, y1] = shp.xy;
+  const L = Math.hypot(x1 - x0, y1 - y0);
+  if (L < 30) return null;
+  let dev = 0;
+  for (let i = 0; i < pts.length; i += 3) dev = Math.max(dev, Math.abs((pts[i] - x0) * (y1 - y0) - (pts[i + 1] - y0) * (x1 - x0)) / L);
+  return dev <= L * 0.05 ? shp : null;
+}
+
+/** Does an eraser movement pass within r of a (non-rotated) box? Sampled along the move. */
+function segmentNearBox(ax: number, ay: number, bx: number, by: number, r: number, b: { x: number; y: number; w: number; h: number }): boolean {
+  const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / Math.max(1, r)));
+  for (let i = 0; i <= n; i++) {
+    const x = ax + ((bx - ax) * i) / n,
+      y = ay + ((by - ay) * i) / n;
+    const dx = Math.max(b.x - x, 0, x - (b.x + b.w)),
+      dy = Math.max(b.y - y, 0, y - (b.y + b.h));
+    if (dx * dx + dy * dy <= r * r) return true;
+  }
+  return false;
+}
+
 export interface Selection {
   pageId: ID;
   ids: Set<ID>;
@@ -113,7 +142,7 @@ type Action =
   | { kind: "erase"; pid: number; lx: number; ly: number }
   | { kind: "lasso"; pid: number; pageId: ID; poly: number[]; rect: boolean }
   | { kind: "move" | "scale" | "rotate"; pid: number; sx: number; sy: number; ox: number; oy: number; handle: string; bounds: Rect; cx: number; cy: number; a0: number }
-  | { kind: "shape"; pid: number; pageId: ID; x0: number; y0: number; x1: number; y1: number; pts: number[]; t0: number }
+  | { kind: "shape"; pid: number; pageId: ID; x0: number; y0: number; x1: number; y1: number; pts: number[]; t0: number; live?: { xy: number[]; closed: boolean } | null; liveAt?: number }
   | { kind: "pan"; pid: number; lx: number; ly: number; vx: number; vy: number; lt: number; moved: number; tapX: number; tapY: number; sx0: number; sy0: number; slop: number }
   | { kind: "pinch"; d0: number; z0: number; wx: number; wy: number; ang0: number; sx0: number; sy0: number }
   | { kind: "tap"; pid: number; x: number; y: number; tool: string }
@@ -814,6 +843,26 @@ export class ViewportController {
           ctx.fillStyle = shapeFill(sh.color);
           ctx.fill();
         }
+      } else if (a.live) {
+        // Auto: the shape it has become so far, live, with a faint trace of the hand-drawn path under it
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        ctx.beginPath();
+        ctx.moveTo(a.pts[0], a.pts[1]);
+        for (let i = 3; i < a.pts.length; i += 3) ctx.lineTo(a.pts[i], a.pts[i + 1]);
+        ctx.stroke();
+        ctx.restore();
+        ctx.beginPath();
+        const xy = a.live.xy;
+        ctx.moveTo(xy[0], xy[1]);
+        for (let i = 2; i < xy.length; i += 2) ctx.lineTo(xy[i], xy[i + 1]);
+        if (a.live.closed) {
+          ctx.closePath();
+          if (sh.filled) {
+            ctx.fillStyle = shapeFill(sh.color);
+            ctx.fill();
+          }
+        }
       } else if (a.pts.length) {
         ctx.moveTo(a.pts[0], a.pts[1]);
         for (let i = 3; i < a.pts.length; i += 3) ctx.lineTo(a.pts[i], a.pts[i + 1]);
@@ -1046,6 +1095,15 @@ export class ViewportController {
     cancelAnimationFrame(this.inertia);
     const p = this.local(e);
     let role: TouchRole | undefined;
+    if (e.pointerType === "touch" && e.isPrimary) {
+      // the first finger down: any other touch we still remember lost its lift (finger slid off the edge, system gesture)
+      for (const [id, q] of this.pointers) if (q.type === "touch" && id !== e.pointerId) this.pointers.delete(id);
+      const a0 = this.action;
+      if (a0 && (a0.kind === "pinch" || ("pid" in a0 && a0.pid !== e.pointerId && !this.pointers.has(a0.pid)))) {
+        if ("pid" in a0 && (a0.kind === "stroke" || a0.kind === "erase")) this.finishLost(a0.pid);
+        else this.dropAction(a0);
+      }
+    }
     if (e.pointerType === "touch") {
       role = palmGuard.touchDown(e.pointerId, e.clientX, e.clientY, e.timeStamp, e.width, e.height);
       if (role === "palm") return; // a resting hand: no ink, no scrolling, no zoom
@@ -1149,7 +1207,8 @@ export class ViewportController {
       this.requestLive();
       return;
     }
-    const idx = this.pageIndexAt(w.x, w.y, st.tool === "lasso" ? 40 : 0);
+    // a stroke may start just off the paper's edge (first letter at the margin)
+    const idx = this.pageIndexAt(w.x, w.y, st.tool === "lasso" ? 40 : 20 / this.zoom);
     const rect = this.rects[idx];
     if (!rect) return;
     const px = w.x - rect.x,
@@ -1358,7 +1417,12 @@ export class ViewportController {
 
     switch (a.kind) {
       case "stroke": {
-        const r = this.rectOf(a.pageId)!;
+        const r = this.rectOf(a.pageId);
+        if (!r) {
+          // the page went away mid-gesture (deleted on another device)
+          if (this.action) this.dropAction(this.action);
+          break;
+        }
         for (const ce of list) {
           const lp = this.local(ce);
           const w = this.toWorld(lp.x, lp.y);
@@ -1389,7 +1453,12 @@ export class ViewportController {
         break;
       }
       case "lasso": {
-        const r = this.rectOf(a.pageId)!;
+        const r = this.rectOf(a.pageId);
+        if (!r) {
+          // the page went away mid-gesture (deleted on another device)
+          if (this.action) this.dropAction(this.action);
+          break;
+        }
         const w = this.toWorld(p.x, p.y);
         const x = w.x - r.x,
           y = w.y - r.y;
@@ -1406,7 +1475,12 @@ export class ViewportController {
       case "rotate": {
         const sel = this.selection;
         if (!sel) break;
-        const r = this.rectOf(sel.pageId)!;
+        const r = this.rectOf(sel.pageId);
+        if (!r) {
+          // the page went away mid-gesture (deleted on another device)
+          if (this.action) this.dropAction(this.action);
+          break;
+        }
         const w = this.toWorld(p.x, p.y);
         const x = w.x - r.x,
           y = w.y - r.y;
@@ -1432,13 +1506,23 @@ export class ViewportController {
         break;
       }
       case "shape": {
-        const r = this.rectOf(a.pageId)!;
+        const r = this.rectOf(a.pageId);
+        if (!r) {
+          // the page went away mid-gesture (deleted on another device)
+          if (this.action) this.dropAction(this.action);
+          break;
+        }
         for (const ce of list) {
           const lp = this.local(ce);
           const w = this.toWorld(lp.x, lp.y);
           a.x1 = w.x - r.x;
           a.y1 = w.y - r.y;
           a.pts.push(round2(a.x1), round2(a.y1), 0.5);
+        }
+        // Auto: snap into the recognised shape while drawing (a few times a second is plenty, and cheap)
+        if (tools.get().shapes.kind === "auto" && a.pts.length >= 18 && performance.now() - (a.liveAt ?? 0) > 60) {
+          a.liveAt = performance.now();
+          a.live = steadyLiveShape(recognizeShape(a.pts), a.pts);
         }
         this.requestLive();
         break;
@@ -1511,6 +1595,11 @@ export class ViewportController {
       let changed = false;
       const next: Item[] = [];
       for (const it of items) {
+        // graph numbers and axis names erase like ink, in every eraser mode
+        if (it.kind === "text" && it.erasable && !st.highlighterOnly && segmentNearBox(ax, ay, bx, by, r, it)) {
+          changed = true;
+          continue;
+        }
         if (it.kind !== "stroke" || (st.highlighterOnly && it.pen !== "highlighter")) {
           next.push(it);
           continue;
@@ -1636,7 +1725,7 @@ export class ViewportController {
         } else if (st.kind.startsWith("graph-")) {
           // a graph: sized by the drag (a tap places a standard-size one), in the shape colour and width
           const box = this.shapeBox(a, st.kind);
-          s.addItems(a.pageId, graphItems({ kind: st.kind.slice(6) as GraphKind, ...box, color: st.color, width: st.width, grid: st.graph.grid, xMax: st.graph.xMax, yMax: st.graph.yMax }), "Graph");
+          s.addItems(a.pageId, graphItems({ kind: st.kind.slice(6) as GraphKind, ...box, color: st.color, width: st.width, grid: st.graph.grid, xMax: st.graph.xMax, yMax: st.graph.yMax, labels: st.graph.labels !== false, piX: !!st.graph.piX }), "Graph");
         } else {
           const box = this.shapeBox(a, st.kind);
           const shp = dragShape(st.kind as "line" | "arrow" | "rectangle" | "ellipse" | "triangle", box.x0, box.y0, box.x1, box.y1, st.width);
@@ -1697,7 +1786,8 @@ export class ViewportController {
     if (sel && pv && (pv.dx || pv.dy || pv.sx !== 1 || pv.sy !== 1 || pv.ang)) {
       const moved = this.transformed(this.selectionItems());
       this.preview = null;
-      const r = this.rectOf(sel.pageId)!;
+      const r = this.rectOf(sel.pageId);
+      if (!r) return this.setSelection(null); // the page went away (deleted on another device)
       const b = unionRect(moved.map(itemBounds))!;
       const target = this.pageIndexAt(r.x + b.x + b.w / 2, r.y + b.y + b.h / 2);
       if (kind === "move" && target !== -1 && this.rects[target].id !== sel.pageId) {

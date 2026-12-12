@@ -18,6 +18,8 @@ export interface GraphOptions {
   xMax: number;
   yMax: number;
   labels?: boolean;
+  /** x axis counted in multiples of π (xMax 2 means the axis runs to 2π, ticks at π/2 or π/4). */
+  piX?: boolean;
   now?: number;
 }
 
@@ -51,6 +53,29 @@ function fmt(v: number): string {
   const c = clean(v);
   if (c === 0) return "0";
   return String(c);
+}
+
+/** A value in units of π as text: "π/2", "3π/4", "−2π", or "2.3π" when it isn't a quarter. */
+export function fmtPi(v: number): string {
+  const c = clean(v);
+  if (c === 0) return "0";
+  const q = c * 4;
+  if (Math.abs(q - Math.round(q)) > 1e-6) return `${fmt(c)}π`;
+  let num = Math.round(q),
+    den = 4;
+  while (den > 1 && num % 2 === 0) {
+    num /= 2;
+    den /= 2;
+  }
+  const sign = num < 0 ? "-" : "";
+  const n = Math.abs(num);
+  return `${sign}${n === 1 ? "" : n}π${den === 1 ? "" : "/" + den}`;
+}
+
+/** Tick step in units of π: a quarter, half, whole or "nice" multiple. */
+function piStep(max: number, maxTicks: number): number {
+  for (const s of [0.25, 0.5]) if (max / s <= maxTicks + 1e-9) return s;
+  return Math.max(1, niceStep(max, maxTicks));
 }
 
 function clampScale(v: number): number {
@@ -129,8 +154,12 @@ function layout(o: GraphOptions, full: boolean): Layout {
   const yNeg = o.kind === "four";
   const ax = xNeg ? b.x0 + b.w / 2 : b.x0;
   const ay = yNeg ? b.y0 + b.h / 2 : b.y1;
-  const xs = (b.x1 - ax) / xMax; // page units per x unit
-  const ys = (ay - b.y0) / yMax;
+  // the last tick sits a little before the arrow tip, not on it
+  const pad = Math.max(arrLen * 1.8, 10);
+  const xs = Math.max(1e-6, b.x1 - ax - pad) / xMax; // page units per x unit
+  const ys = Math.max(1e-6, ay - b.y0 - pad) / yMax;
+  const xEnd = xMax * xs,
+    yEnd = yMax * ys;
 
   L.axes.push({ xy: [xNeg ? b.x0 : ax, ay, b.x1, ay], closed: false });
   L.axes.push({ xy: [ax, yNeg ? b.y1 : ay, ax, b.y0], closed: false });
@@ -140,15 +169,17 @@ function layout(o: GraphOptions, full: boolean): Layout {
   if (!full) return L;
 
   // tick values on one side of an axis: multiples of step up to max, plus max itself
-  const sideValues = (max: number, neg: boolean) => {
-    const step = niceStep(max, neg ? 5 : 10);
+  const sideValues = (max: number, neg: boolean, pi = false) => {
+    const step = pi ? piStep(max, neg ? 6 : 10) : niceStep(max, neg ? 5 : 10);
     const out: number[] = [];
     const n = Math.floor(max / step + 1e-9);
     for (let k = 1; k <= n; k++) out.push(clean(k * step));
     if (max - (out.length ? out[out.length - 1] : 0) > step * 1e-6) out.push(clean(max));
     return out;
   };
-  const xv = sideValues(xMax, xNeg);
+  const piX = !!o.piX;
+  const xfmt = (v: number) => (piX ? fmtPi(v) : fmt(v));
+  const xv = sideValues(xMax, xNeg, piX);
   const yv = sideValues(yMax, yNeg);
 
   // which ticks get a number: from the far end inwards, skipping any that would touch the previous one
@@ -157,8 +188,10 @@ function layout(o: GraphOptions, full: boolean): Layout {
     let last = Infinity;
     for (let i = vals.length - 1; i >= 0; i--) {
       const pos = vals[i] * scale;
-      const need = (horizontal ? textW(fmt(vals[i])) : textH) + 3;
-      const clearOfOrigin = pos >= (horizontal ? textW(fmt(vals[i])) : textH) * 0.9;
+      // widest form of the label (the negative one when the axis goes both ways)
+      const tw = horizontal ? textW((xNeg ? "-" : "") + xfmt(vals[i])) : textH;
+      const need = tw + 3;
+      const clearOfOrigin = pos >= tw * 0.9;
       if ((last === Infinity || last - pos >= need) && clearOfOrigin) {
         set.add(vals[i]);
         last = pos;
@@ -174,8 +207,8 @@ function layout(o: GraphOptions, full: boolean): Layout {
     for (const v of xv) {
       const px = ax + sg * v * xs;
       L.ticks.push({ xy: [px, ay - tl, px, ay + tl], closed: false });
-      L.grid.push({ xy: [px, yNeg ? b.y1 : ay, px, b.y0], closed: false });
-      const t = fmt(sg * v);
+      L.grid.push({ xy: [px, yNeg ? ay + yEnd : ay, px, ay - yEnd], closed: false });
+      const t = xfmt(sg * v);
       const w = textW(t);
       // left of the origin, keep clear of the "0" there
       const clear = sg > 0 || v * xs - w / 2 >= textW("0") + tl + 4;
@@ -188,7 +221,7 @@ function layout(o: GraphOptions, full: boolean): Layout {
     for (const v of yv) {
       const py = ay - sg * v * ys;
       L.ticks.push({ xy: [ax - tl, py, ax + tl, py], closed: false });
-      L.grid.push({ xy: [xNeg ? b.x0 : ax, py, b.x1, py], closed: false });
+      L.grid.push({ xy: [xNeg ? ax - xEnd : ax, py, ax + xEnd, py], closed: false });
       // below the origin, keep clear of the "0" there
       if (yl.has(v) && (sg > 0 || v * ys >= textH * 1.5 + tl + 2)) {
         const t = fmt(sg * v);
@@ -240,8 +273,9 @@ export function graphItems(o: GraphOptions): Item[] {
   const items: Item[] = [];
   const showLabels = o.labels !== false;
   if (o.grid && o.kind !== "axes3d") {
-    const gw = Math.max(0.3, width * 0.35);
-    for (const g of L.grid) items.push(stroke(g, gw, 0.22));
+    // subtle: just enough to read values off
+    const gw = Math.max(0.3, Math.min(0.8, width * 0.25));
+    for (const g of L.grid) items.push(stroke(g, gw, 0.16));
   }
   for (const p of L.axes) items.push(stroke(p, width));
   for (const p of L.arrows) items.push(stroke(p, width));
@@ -265,6 +299,7 @@ export function graphItems(o: GraphOptions): Item[] {
         underline: false,
         align: s.align,
         t0: t,
+        erasable: true,
       };
       items.push(el);
     }
