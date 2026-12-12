@@ -5,7 +5,7 @@
 // at a time per tab, one tab at a time), automatic runs keep a minimum gap and
 // wait until the pen has been idle briefly, and failures back off exponentially.
 // Progress is exposed for the UI.
-import { createStore, settingsStore, log, toast } from "../state/store";
+import { app, createStore, settingsStore, log, toast } from "../state/store";
 import { auth, getToken, invalidateToken, signOut, AuthRequired, DRIVE_PERMISSION_MESSAGE, preloadGoogleSignIn, renewWebSignIn, webTokenDue } from "./google";
 import { DriveClient } from "./drive";
 import { deleteAllDriveData, restartSync, setBeforeApply, syncOnce, syncSummary, type SyncProgress, type SyncReport, type SyncSummary } from "./engine";
@@ -105,6 +105,8 @@ export async function refreshSyncState() {
 export const EDIT_DELAY_MS = 3_000;
 /** How often to look for changes from other devices while Notefira is in view. */
 export const POLL_MS = 30_000;
+/** While a notebook is open on screen, look this often, so writing on two devices at once shows up on both within seconds. */
+export const LIVE_POLL_MS = 8_000;
 
 /** Ask for a run in `delay` ms. An earlier request is never pushed back, so steady editing cannot postpone sync forever. */
 export function scheduleSync(delay = EDIT_DELAY_MS) {
@@ -304,5 +306,9 @@ export async function startSyncScheduler() {
     ticks++;
     if (document.visibilityState === "visible" || ticks % 4 === 0) scheduleSync(0);
   }, POLL_MS);
+  setInterval(() => {
+    // editing: keep both devices close to live (never during handwriting: autoSyncWait holds it until the pen is idle)
+    if (document.visibilityState === "visible" && app.get().screen === "editor" && Date.now() - lastRunStartedAt >= LIVE_POLL_MS - 500) scheduleSync(0);
+  }, LIVE_POLL_MS);
   if (auth.get().account) scheduleSync(2500);
 }

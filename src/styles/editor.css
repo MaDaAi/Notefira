@@ -110,14 +110,20 @@
 }
 .drawing-dock {
   position: absolute;
-  z-index: 8;
+  z-index: 9; /* above the narrow-screen page sidebar and side panel (z 8) */
   top: 10px;
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100% - 20px);
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
+  /* iPad: taps must always reach the buttons; only sideways swipes may scroll the bar (narrow widths). */
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
 }
+/* buttons keep their size on narrow screens: the bar scrolls sideways instead of squashing them */
+.drawing-dock > * { flex-shrink: 0; }
 .tools-main {
   display: flex;
   align-items: center;
@@ -145,7 +151,9 @@
 }
 .tool-btn:hover {
   background: var(--c-hover);
-  transform: translateY(-1px);
+}
+@media (hover: hover) {
+  .tool-btn:hover { transform: translateY(-1px); }
 }
 .tool-btn.on {
   background: var(--c-active);
@@ -932,4 +940,18 @@
   background: var(--c-surface);
   color: var(--c-muted);
   font-weight: 500;
+}
+
+/* Shapes bar: Fill switch and graph settings */
+.dock-toggle { display:flex; align-items:center; gap:6px; height:40px; padding:0 10px; border:0; border-radius:10px; background:transparent; color:var(--c-ink); font:inherit; font-size:13px; white-space:nowrap; }
+.dock-toggle i { width:30px; height:18px; border-radius:99px; background:var(--c-line); position:relative; flex:none; }
+.dock-toggle i:after { content:""; position:absolute; width:14px; height:14px; border-radius:50%; background:#fff; top:2px; left:2px; transition:.15s; }
+.dock-toggle.on i { background:var(--c-accent); }
+.dock-toggle.on i:after { left:14px; }
+.graph-settings .graph-scale { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:14px; }
+.graph-settings .graph-scale input { width:72px; height:34px; text-align:center; font-size:16px; }
+
+/* wide screens: with the page sidebar open, centre the options bar over the page area beside it (not over the sidebar's tabs) */
+@media (min-width: 761px) {
+  .panes:not(.split):has(.page-side) .drawing-dock { left: calc(50% + 105px); max-width: calc(100% - 230px); }
 }

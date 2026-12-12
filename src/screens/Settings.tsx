@@ -446,7 +446,7 @@ function CloudSettings() {
           </Row>
           {st.lastReport && (
             <p className="small muted" style={{ margin: 0 }}>
-              Last sync: {st.lastReport.uploaded} uploaded, {st.lastReport.downloaded} downloaded, {st.lastReport.conflicts} conflict(s).
+              Last sync: {st.lastReport.uploaded} uploaded, {st.lastReport.downloaded} downloaded{st.lastReport.merged ? `, ${st.lastReport.merged} combined with edits from another device` : ""}, {st.lastReport.conflicts} conflict(s).
             </p>
           )}
         </>

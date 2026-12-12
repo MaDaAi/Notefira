@@ -7,7 +7,11 @@
 
 import type { Doc, ID, Item, Page } from "./types";
 
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+/** Key order doesn't matter (a page read back from a Drive file may list fields in another order). */
+function stable(v: unknown): string {
+  return JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x));
+}
+const same = (a: unknown, b: unknown) => a === b || stable(a) === stable(b);
 
 export function mergeItems(base: Item[], mine: Item[], theirs: Item[]): Item[] {
   const B = new Map(base.map((i) => [i.id, i]));
@@ -80,4 +84,43 @@ export function mergeDocContent(base: Doc, mine: Doc, theirs: Doc, pageIds: ID[]
   out.bookmarks = (out.bookmarks || []).filter((b) => pageIds.includes(b));
   out.outline = (out.outline || []).filter((o) => pageIds.includes(o.pageId));
   return out;
+}
+
+/** One version of a notebook: its record and its pages. */
+export interface NotebookVersion {
+  doc: Doc;
+  pages: Page[];
+}
+
+/**
+ * Combine two devices' edits to the same notebook. `base` is the version both
+ * started from (the one last synced), `mine` this device's, `theirs` the other
+ * device's. Strokes, text and pages added on either side are all kept; an
+ * item or page one side deleted goes, unless the other side changed it.
+ */
+export function mergeNotebook(base: NotebookVersion, mine: NotebookVersion, theirs: NotebookVersion): NotebookVersion {
+  const B = new Map(base.pages.map((p) => [p.id, p]));
+  const M = new Map(mine.pages.map((p) => [p.id, p]));
+  const T = new Map(theirs.pages.map((p) => [p.id, p]));
+  // a page I edited stays even if they deleted it; one they edited stays even if I deleted it
+  const changedByMe = new Set(mine.pages.filter((p) => B.has(p.id) && !same(p.items, B.get(p.id)!.items)).map((p) => p.id));
+  const changedByThem = new Set(theirs.pages.filter((p) => B.has(p.id) && !same(p.items, B.get(p.id)!.items)).map((p) => p.id));
+  const keepMine = new Set([...changedByMe].filter((id) => !T.has(id)));
+  let ids = mergePageIds(base.doc.pageIds, mine.doc.pageIds, theirs.doc.pageIds, keepMine, keepMine);
+  for (const id of changedByThem) if (!ids.includes(id) && !M.has(id) && T.has(id)) {
+    const at = theirs.doc.pageIds.indexOf(id);
+    const prev = theirs.doc.pageIds.slice(0, at).reverse().find((x) => ids.includes(x));
+    ids = [...ids];
+    ids.splice(prev === undefined ? 0 : ids.indexOf(prev) + 1, 0, id);
+  }
+  const pages: Page[] = [];
+  for (const id of ids) {
+    const m = M.get(id),
+      t = T.get(id),
+      b = B.get(id);
+    const p = m && t ? (b ? mergePage({ ...b, sum: undefined }, m, { ...t, sum: undefined }) : m) : m ?? t;
+    if (p) pages.push(p);
+  }
+  const pageIds = pages.map((p) => p.id);
+  return { doc: mergeDocContent(base.doc, mine.doc, theirs.doc, pageIds), pages };
 }

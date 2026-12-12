@@ -361,18 +361,18 @@ describe("editor input with palm rejection (simulated Pointer Events)", () => {
     fire("pointerup", { id: 94, kind: "touch", x: 620, y: 700 });
   });
 
-  it("pointer cancellation: a cancelled stroke is dropped, a cancelled palm nudge is undone", () => {
+  it("pointer cancellation: a cancelled pen stroke is kept (iPadOS cancels it for system gestures), a cancelled palm nudge is undone", () => {
     fire("pointerdown", { id: 1, kind: "pen", x: 200, y: 300 });
     fire("pointermove", { id: 1, kind: "pen", x: 260, y: 310 });
     fire("pointercancel", { id: 1, kind: "pen", x: 260, y: 310 });
-    expect(items()).toHaveLength(0);
+    expect(items()).toHaveLength(1);
     const sy = vp.sy;
     fire("pointerdown", { id: 95, kind: "touch", x: 400, y: 600 });
     fire("pointermove", { id: 95, kind: "touch", x: 400, y: 588 });
     fire("pointercancel", { id: 95, kind: "touch", x: 400, y: 588 });
     expect(vp.sy).toBe(sy);
     pen(2, line(200, 300, 300, 300)); // input still works afterwards
-    expect(items()).toHaveLength(1);
+    expect(items()).toHaveLength(2);
   });
 
   it("highlighter, eraser and lasso selection keep working with a palm resting", () => {

@@ -2,7 +2,7 @@
 // missing Drive permission and expired sign-in.
 import "fake-indexeddb/auto";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { closeDB, kvGet, setDbName } from "../src/storage/db";
+import { closeDB, kvGet, kvSet, setDbName } from "../src/storage/db";
 import * as repo from "../src/storage/repo";
 import { resolveConflictChoice, stopsRun, syncOnce, syncSummary } from "../src/sync/engine";
 import { autoSyncWait, IDLE_MS, MIN_AUTO_GAP_MS } from "../src/sync/scheduler";
@@ -204,6 +204,7 @@ describe("conflict choices", () => {
     await device("cc-a");
     const pa = (await repo.loadPages((await repo.getDoc(d.id))!)).pages.get((await repo.getDoc(d.id))!.pageIds[0])!;
     await repo.savePages((await repo.getDoc(d.id))!, [{ ...pa, items: [{ id: "a", kind: "text", x: 0, y: 0, w: 1, h: 1, rot: 0, text: "A" } as any] }]);
+    await kvSet("syncBase:" + d.id, null); // no known common version: the conflict keeps both versions as copies
     await syncOnce(drive, A);
     expect((await syncSummary(A)).conflicts).toBe(1);
     await device("cc-b");

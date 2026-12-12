@@ -374,7 +374,11 @@ export function Popover({ anchor, onClose, children, width = 280 }: { anchor: DO
   }, [anchor]);
   useEffect(() => {
     const down = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      if (!ref.current || ref.current.contains(e.target as Node)) return;
+      // A tap on the control that opened this popover is its own toggle: leave it to that control's click.
+      // (Closing here would let the click reopen it straight away, so it could never be dismissed.)
+      if (e.clientX >= anchor.left && e.clientX <= anchor.right && e.clientY >= anchor.top && e.clientY <= anchor.bottom) return;
+      onClose();
     };
     const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     const t = setTimeout(() => window.addEventListener("pointerdown", down), 0);
@@ -384,7 +388,7 @@ export function Popover({ anchor, onClose, children, width = 280 }: { anchor: DO
       window.removeEventListener("pointerdown", down);
       window.removeEventListener("keydown", key);
     };
-  }, [onClose]);
+  }, [onClose, anchor]);
   return (
     <div ref={ref} className="menu popover" style={{ left: pos?.x ?? -9999, top: pos?.y ?? -9999, width, padding: 12 }}>
       {children}

@@ -7,7 +7,7 @@ import { drawItem } from "../engine/render";
 import { Icon } from "../ui/icons";
 import { ColorGrid, Popover } from "../ui/common";
 
-type Pop = { anchor: DOMRect; kind: "settings" | "color" | "width"; slot: number };
+type Pop = { anchor: DOMRect; kind: "settings" | "color" | "width" | "graph"; slot: number };
 const GENERAL_TOOLS: { id: ToolId; icon: string; label: string }[] = [
   { id: "lasso", icon: "lasso", label: "Selection" },
   { id: "pen", icon: "pen", label: "Writing" },
@@ -27,6 +27,12 @@ const SHAPE_KINDS: { kind: ShapeTool; icon: string; label: string }[] = [
   { kind: "rectangle", icon: "shapeRect", label: "Rectangle" },
   { kind: "ellipse", icon: "shapeEllipse", label: "Ellipse" },
   { kind: "triangle", icon: "shapeTriangle", label: "Triangle" },
+];
+const GRAPH_KINDS: { kind: ShapeTool; icon: string; label: string; hint: string }[] = [
+  { kind: "graph-quadrant1", icon: "graphQ1", label: "Graph: one quadrant", hint: "0 to the number you set" },
+  { kind: "graph-half", icon: "graphHalf", label: "Graph: upper half", hint: "x runs both ways, y goes up" },
+  { kind: "graph-four", icon: "graphFour", label: "Graph: four quadrants", hint: "both axes run both ways" },
+  { kind: "graph-axes3d", icon: "graph3d", label: "Graph: 3D axes", hint: "x, y and z axes" },
 ];
 const ERASER_SIZES = [4, 10, 24];
 const ERASER_MODES: { mode: "stroke" | "precision" | "exact"; label: string; title: string }[] = [
@@ -63,7 +69,9 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
     else if (st.tool === "shapes") tools.set({ shapes: { ...st.shapes, width } });
     else tools.set({ pen: { ...st.pen, width } });
   };
-  const openSettings = (e: React.MouseEvent<HTMLElement>) => setPop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "settings", slot: -1 });
+  /** Tapping the control that owns the open popover closes it (a second tap toggles). */
+  const togglePop = (next: Pop) => setPop((p) => (p && p.kind === next.kind && p.slot === next.slot ? null : next));
+  const openSettings = (e: React.MouseEvent<HTMLElement>) => togglePop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "settings", slot: -1 });
   const pickPen = (pen: Exclude<PenKind, "highlighter">, e: React.MouseEvent<HTMLElement>) => {
     if (st.tool === "pen" && st.pen.pen === pen) return openSettings(e);
     tools.set({ tool: "pen", pen: { ...st.pen, pen } });
@@ -126,13 +134,17 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
       {dock === "shapes" && <>
         {SHAPE_KINDS.map(({ kind, icon, label }) => <button key={kind} className={`tool-btn${st.shapes.kind === kind ? " on" : ""}`} aria-pressed={st.shapes.kind === kind} aria-label={label} title={label} onClick={() => tools.set({ shapes: { ...st.shapes, kind } })}><Icon name={icon} size={22} /></button>)}
         <span className="tool-divider" />
+        {GRAPH_KINDS.map(({ kind, icon, label }) => { const on = st.shapes.kind === kind; return <button key={kind} className={`tool-btn has-caret${on ? " on" : ""}`} aria-pressed={on} aria-label={on ? `${label} (tap again for grid and scale)` : label} title={label} onClick={(e) => on ? togglePop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "graph", slot: -1 }) : tools.set({ shapes: { ...st.shapes, kind } })}><Icon name={icon} size={22} />{on && <span className="tool-caret" aria-hidden="true"><Icon name="chevronDown" size={10} /></span>}</button>; })}
+        <span className="tool-divider" />
+        <button className={`dock-toggle${st.shapes.filled ? " on" : ""}`} role="switch" aria-checked={st.shapes.filled} aria-label="Fill shapes" title="Fill closed shapes with a light tint of their colour" onClick={() => tools.set({ shapes: { ...st.shapes, filled: !st.shapes.filled } })}><Icon name="fillShape" size={18} /><span>Fill</span><i /></button>
+        <span className="tool-divider" />
       </>}
-      {styleControls && widths.slice(0, 3).map((w, i) => <button key={i} className={`width-line${Math.abs(w - curWidth) < .01 ? " on" : ""}`} aria-label={`Stroke size ${i + 1}`} onClick={(e) => Math.abs(w - curWidth) < .01 ? setPop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "width", slot: i }) : setWidth(w)}><span style={{ height: Math.max(1.5, Math.min(7, st.tool === "highlighter" ? w / 4 : w * 1.25)) }} /></button>)}
+      {styleControls && widths.slice(0, 3).map((w, i) => <button key={i} className={`width-line${Math.abs(w - curWidth) < .01 ? " on" : ""}`} aria-label={`Stroke size ${i + 1}`} onClick={(e) => Math.abs(w - curWidth) < .01 ? togglePop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "width", slot: i }) : setWidth(w)}><span style={{ height: Math.max(1.5, Math.min(7, st.tool === "highlighter" ? w / 4 : w * 1.25)) }} /></button>)}
       {styleControls && <span className="tool-divider" />}
-      {styleControls && colors.map((c, i) => <button key={`${c}-${i}`} className={`color-dot${c.toLowerCase() === curColor.toLowerCase() ? " on" : ""}`} style={{ background: c }} aria-label={`Colour ${c}`} onClick={(e) => c.toLowerCase() === curColor.toLowerCase() ? setPop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "color", slot: i }) : setColor(c)}>{c.toLowerCase() === curColor.toLowerCase() && <Icon name="chevronDown" size={10} />}</button>)}
-      {styleControls && <button className="color-add" aria-label="Add colour" onClick={(e) => setPop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "color", slot: -1 })}><Icon name="plus" size={14} /></button>}
+      {styleControls && colors.map((c, i) => <button key={`${c}-${i}`} className={`color-dot${c.toLowerCase() === curColor.toLowerCase() ? " on" : ""}`} style={{ background: c }} aria-label={`Colour ${c}`} onClick={(e) => c.toLowerCase() === curColor.toLowerCase() ? togglePop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "color", slot: i }) : setColor(c)}>{c.toLowerCase() === curColor.toLowerCase() && <Icon name="chevronDown" size={10} />}</button>)}
+      {styleControls && <button className="color-add" aria-label="Add colour" onClick={(e) => togglePop({ anchor: e.currentTarget.getBoundingClientRect(), kind: "color", slot: -1 })}><Icon name="plus" size={14} /></button>}
     </div>}
-    {pop && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={pop.kind === "settings" ? 318 : pop.kind === "color" ? 232 : 300}>
+    {pop && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={pop.kind === "settings" ? 318 : pop.kind === "color" ? 232 : pop.kind === "graph" ? 250 : 300}>
       {pop.kind === "color" && <div className="ink-popover"><div className="ink-popover-head"><strong>{st.tool === "highlighter" ? "Highlighter colour" : "Pen colour"}</strong>{pop.slot >= 0 && colors.length > 1 && <button className="ink-delete" onClick={() => removeColor(pop.slot)}>Delete</button>}</div><ColorGrid value={curColor} extra={st.recentColors} onChange={(c) => { saveColor(pop.slot, c); setPop(null); }} /></div>}
       {pop.kind === "width" && <StrokeSettings
         width={curWidth}
@@ -143,6 +155,7 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
         {...(st.tool === "pen" && st.pen.pen !== "pencil" ? { dash: st.pen.dash ?? "solid", onDash: (d: DashStyle) => tools.set({ pen: { ...tools.get().pen, dash: d } }) } : {})}
       />}
       {pop.kind === "settings" && <ToolSettings onClearPage={onClearPage} />}
+      {pop.kind === "graph" && <GraphSettings />}
     </Popover>}
   </>;
 }
@@ -243,4 +256,43 @@ function ToolSettings({ onClearPage }: { onClearPage: () => void }) {
     {st.tool === "lasso" && <><div className="setting-seg" role="radiogroup" aria-label="Lasso selects"><button role="radio" aria-checked={lassoSelect === "touch"} className={lassoSelect === "touch" ? "on" : ""} onClick={() => tools.set({ lasso: { ...st.lasso, select: "touch" } })}>Touch</button><button role="radio" aria-checked={lassoSelect === "enclose"} className={lassoSelect === "enclose" ? "on" : ""} onClick={() => tools.set({ lasso: { ...st.lasso, select: "enclose" } })}>Enclose</button></div><p className="tool-setting-hint">{lassoSelect === "touch" ? "Selects anything the lasso touches — you don't need to circle the whole thing." : "Selects only what you circle completely."}</p></>}
     {st.tool === "shapes" && <div className="shape-grid">{(["auto", "line", "arrow", "rectangle", "ellipse", "triangle"] as ShapeTool[]).map((kind) => <button key={kind} className={st.shapes.kind === kind ? "on" : ""} onClick={() => tools.set({ shapes: { ...st.shapes, kind } })}>{kind}</button>)}</div>}
   </div>;
+}
+
+/** Grid and scale for the graph shapes (tap the selected graph again). */
+function GraphSettings() {
+  const st = useStore(tools, (s) => s);
+  const g = st.shapes.graph;
+  const kind = st.shapes.kind;
+  const set = (patch: Partial<typeof g>) => tools.set({ shapes: { ...tools.get().shapes, graph: { ...tools.get().shapes.graph, ...patch } } });
+  const num = (v: string, prev: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(1e6, n) : prev;
+  };
+  const xBoth = kind === "graph-half" || kind === "graph-four";
+  const yBoth = kind === "graph-four";
+  const range = (max: number, both: boolean) => (both ? `−${max} to ${max}` : `0 to ${max}`);
+  return (
+    <div className="tool-settings graph-settings">
+      <strong>{GRAPH_KINDS.find((k) => k.kind === kind)?.label.replace("Graph: ", "Graph · ") ?? "Graph"}</strong>
+      {kind === "graph-axes3d" ? (
+        <p className="tool-setting-hint">Drag to size the axes. They use your shape colour and stroke size.</p>
+      ) : (
+        <>
+          <button className={`settings-toggle${g.grid ? " on" : ""}`} role="switch" aria-checked={g.grid} onClick={() => set({ grid: !g.grid })}>
+            <span>Grid</span>
+            <i />
+          </button>
+          <label className="graph-scale">
+            <span>x axis goes to</span>
+            <input type="number" inputMode="decimal" min="0" step="any" defaultValue={g.xMax} key={"x" + g.xMax} onBlur={(e) => set({ xMax: num(e.target.value, g.xMax) })} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="x axis goes to" />
+          </label>
+          <label className="graph-scale">
+            <span>y axis goes to</span>
+            <input type="number" inputMode="decimal" min="0" step="any" defaultValue={g.yMax} key={"y" + g.yMax} onBlur={(e) => set({ yMax: num(e.target.value, g.yMax) })} onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()} aria-label="y axis goes to" />
+          </label>
+          <p className="tool-setting-hint">x: {range(g.xMax, xBoth)} · y: {range(g.yMax, yBoth)}. Drag on the page to size the graph, or tap for a standard size.</p>
+        </>
+      )}
+    </div>
+  );
 }

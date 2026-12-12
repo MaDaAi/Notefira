@@ -285,7 +285,11 @@ export function variableInkPolygons(
   const dist = new Float64Array(n);
   for (let i = 1; i < n; i++) dist[i] = dist[i - 1] + Math.hypot(c[i * 3] - c[i * 3 - 3], c[i * 3 + 1] - c[i * 3 - 2]);
   const L = dist[n - 1];
-  const ts = s.cutStart ? 0 : feel.taperStart, te = s.cutEnd ? 0 : feel.taperEnd;
+  let ts = s.cutStart ? 0 : feel.taperStart, te = s.cutEnd ? 0 : feel.taperEnd;
+  // a short tick or a dot can't fit both tapers: shrink them so it keeps its body (full stops, i-dots)
+  const k = Math.min(1, (L * 0.66) / (ts + te || 1));
+  ts *= k;
+  te *= k;
   const ease = (t: number) => t * (2 - t);
   const r = new Float64Array(n);
   for (let i = 0; i < n; i++) {
@@ -305,7 +309,9 @@ export function variableInkPolygons(
     return out;
   };
   if (n === 1 || L < 0.01) {
-    polys.push(circle(c[0], c[1], r[0]));
+    // a tap: an untapered round dot
+    const p = usePressure ? c[2] : 0.5;
+    polys.push(circle(c[0], c[1], Math.max(size * 0.3, size * (0.5 - feel.thinning * (0.5 - p)))));
     return orient(polys);
   }
   // unit direction of each segment
@@ -370,12 +376,50 @@ export function polygonsToSvgPath(polys: number[][]): string {
   return d.trim();
 }
 
+/** Length of a stroke's input path. */
+function inputLength(input: number[][]): number {
+  let L = 0;
+  for (let i = 1; i < input.length; i++) L += Math.hypot(input[i][0] - input[i - 1][0], input[i][1] - input[i - 1][1]);
+  return L;
+}
+
+/** A very short tick (shorter than the pen is wide): a rounded capsule from its first to its last point. */
+function capsuleOutline(x0: number, y0: number, x1: number, y1: number, rad: number): number[][] {
+  const ang = x0 === x1 && y0 === y1 ? 0 : Math.atan2(y1 - y0, x1 - x0);
+  const out: number[][] = [];
+  for (let j = 0; j <= 8; j++) {
+    const a = ang + Math.PI / 2 + (j / 8) * Math.PI; // back cap
+    out.push([x0 + Math.cos(a) * rad, y0 + Math.sin(a) * rad]);
+  }
+  for (let j = 0; j <= 8; j++) {
+    const a = ang - Math.PI / 2 + (j / 8) * Math.PI; // front cap
+    out.push([x1 + Math.cos(a) * rad, y1 + Math.sin(a) * rad]);
+  }
+  return out;
+}
+
+/** Outline for a stroke too short for perfect-freehand (it collapses to a sliver), or null. */
+function shortOutline(input: number[][], L: number, width: number): number[][] | null {
+  const size = width * 1.35;
+  if (!input.length || L >= size * 1.5) return null;
+  const a = input[0],
+    b = input[input.length - 1];
+  const p = Math.max(...input.map((q) => q[2] ?? 0.5));
+  return capsuleOutline(a[0], a[1], b[0], b[1], Math.max(size * 0.3, (size / 2) * (0.6 + 0.8 * p)) * 0.85);
+}
+
 /** Polygon outline of a variable-width stroke (page coordinates). */
 export function strokeOutline(s: Stroke, usePressure = true): number[][] {
   const c = outlineCache.get(s);
   if (c) return c;
   const feel = PEN_FEEL[s.pen as Exclude<PenKind, "highlighter">] ?? PEN_FEEL.ballpoint;
   const input = strokeInput(s.pts, s.width, usePressure);
+  const L = inputLength(input);
+  const short = shortOutline(input, L, s.width);
+  if (short) {
+    outlineCache.set(s, short);
+    return short;
+  }
   const out = getStroke(input, {
     size: s.width * 1.35,
     thinning: feel.thinning,
@@ -383,8 +427,8 @@ export function strokeOutline(s: Stroke, usePressure = true): number[][] {
     streamline: Math.min(0.9, feel.streamline + (s.stabilization ?? 0.45) * 0.25),
     simulatePressure: false,
     last: true,
-    start: { taper: s.cutStart ? 0 : feel.taperStart, cap: true },
-    end: { taper: s.cutEnd ? 0 : feel.taperEnd, cap: true },
+    start: { taper: s.cutStart ? 0 : Math.min(feel.taperStart, L / 3), cap: true },
+    end: { taper: s.cutEnd ? 0 : Math.min(feel.taperEnd, L / 3), cap: true },
   });
   outlineCache.set(s, out);
   return out;
@@ -394,6 +438,9 @@ export function strokeOutline(s: Stroke, usePressure = true): number[][] {
 export function liveOutline(pen: PenKind, width: number, pts: number[], usePressure = true, stabilization = 0.45): number[][] {
   const feel = PEN_FEEL[pen as Exclude<PenKind, "highlighter">] ?? PEN_FEEL.ballpoint;
   const input = strokeInput(pts, width, usePressure);
+  const L = inputLength(input);
+  const short = shortOutline(input, L, width);
+  if (short) return short;
   return getStroke(input, {
     size: width * 1.35,
     thinning: feel.thinning,
@@ -401,7 +448,7 @@ export function liveOutline(pen: PenKind, width: number, pts: number[], usePress
     streamline: Math.min(0.9, feel.streamline + stabilization * 0.25),
     simulatePressure: false,
     last: false,
-    start: { taper: feel.taperStart, cap: true },
+    start: { taper: Math.min(feel.taperStart, L / 3), cap: true },
     end: { taper: 0, cap: true },
   });
 }

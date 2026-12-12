@@ -10,7 +10,7 @@
 
 import type { DocSession } from "./session";
 import type { ID, Item, LinkEl, Page, Stroke, TextEl } from "../model/types";
-import { tools } from "./tools";
+import { shapeFill, tools, type GraphKind, type ShapeTool } from "./tools";
 import { settingsStore, updateSettings } from "../state/store";
 import { palmGuard, trackPenActivity, tuning, type PalmPrefs, type TouchRole } from "./palm";
 
@@ -40,10 +40,19 @@ import {
   unionRect,
   pointInRect,
   type Rect,
+  pointInPolygon,
 } from "../engine/geometry";
-import { recognizeShape, dragShape, shapeToPts } from "../engine/shapes";
+import { recognizeShape, dragShape, shapeToPts, snapDrag, tapBox } from "../engine/shapes";
+import { graphItems, graphPreview } from "../engine/graphs";
 import { round2, uid, clamp } from "../model/util";
 import type { TextRun } from "../storage/repo";
+
+/** Does an eraser movement from (ax, ay) to (bx, by) pass over the inside of a closed shape? */
+function fillHit(s: Stroke, ax: number, ay: number, bx: number, by: number): boolean {
+  const poly: number[] = [];
+  for (let i = 0; i < s.pts.length; i += 3) poly.push(s.pts[i], s.pts[i + 1]);
+  return pointInPolygon(ax, ay, poly) || pointInPolygon(bx, by, poly) || pointInPolygon((ax + bx) / 2, (ay + by) / 2, poly);
+}
 
 export interface Selection {
   pageId: ID;
@@ -90,6 +99,11 @@ type StrokeAction = {
   straight: boolean;
   shape: Stroke | null;
   holdTimer: any;
+  /** Where the pen was when the draw-and-hold timer was last armed (it re-arms once the pen moves away from here). */
+  hx: number;
+  hy: number;
+  /** Last real pen pressure (iPad reports 0 at touch-down and lift-off). */
+  lastP?: number;
   /** Pen line style (pens only; pencil and highlighter are always solid). */
   dash?: Stroke["dash"];
 };
@@ -204,6 +218,11 @@ export class ViewportController {
     on("touchstart", noLoupe, { passive: false });
     on("touchmove", noLoupe, { passive: false });
     on("contextmenu", (e) => e.preventDefault());
+    const hidden = () => document.visibilityState === "hidden" && this.abortInput();
+    const gone = () => this.abortInput();
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", gone);
+    this.disposers.push(() => document.removeEventListener("visibilitychange", hidden), () => window.removeEventListener("pagehide", gone));
     const kd = (e: KeyboardEvent) => {
       if (e.code === "Space" && !(e.target as HTMLElement)?.closest?.("input,textarea,[contenteditable]")) this.spaceDown = true;
     };
@@ -773,18 +792,26 @@ export class ViewportController {
     }
     if (a?.kind === "shape" && this.toScreenCtx(ctx, a.pageId)) {
       const sh = st.shapes;
-      const shp = sh.kind === "auto" ? null : dragShape(sh.kind, a.x0, a.y0, a.x1, a.y1, sh.width);
+      const box = this.shapeBox(a, sh.kind);
+      const graph = sh.kind.startsWith("graph-") ? sh.kind.slice(6) : null;
+      const shp = sh.kind === "auto" || graph ? null : dragShape(sh.kind as "line" | "arrow" | "rectangle" | "ellipse" | "triangle", box.x0, box.y0, box.x1, box.y1, sh.width);
       ctx.strokeStyle = sh.color;
       ctx.lineWidth = sh.width;
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
       ctx.beginPath();
-      if (shp) {
+      if (graph) {
+        for (const part of graphPreview({ kind: graph as GraphKind, ...box, color: sh.color, width: sh.width, grid: false, xMax: sh.graph.xMax, yMax: sh.graph.yMax })) {
+          ctx.moveTo(part.xy[0], part.xy[1]);
+          for (let i = 2; i < part.xy.length; i += 2) ctx.lineTo(part.xy[i], part.xy[i + 1]);
+          if (part.closed) ctx.closePath();
+        }
+      } else if (shp) {
         ctx.moveTo(shp.xy[0], shp.xy[1]);
         for (let i = 2; i < shp.xy.length; i += 2) ctx.lineTo(shp.xy[i], shp.xy[i + 1]);
         if (shp.closed) ctx.closePath();
-        if (sh.fill && shp.closed) {
-          ctx.fillStyle = sh.fill;
+        if (sh.filled && shp.closed) {
+          ctx.fillStyle = shapeFill(sh.color);
           ctx.fill();
         }
       } else if (a.pts.length) {
@@ -1047,6 +1074,12 @@ export class ViewportController {
       this.startPinch();
       return;
     }
+    if (this.action && "pid" in this.action && e.pointerType === "pen") {
+      // a pen stroke whose lift was never reported (app switch, Control Centre): finish it, don't glue this one on
+      const a0 = this.action;
+      const stale = a0.pid === e.pointerId || this.pointers.get(a0.pid)?.type === "pen";
+      if (stale) this.finishLost(a0.pid);
+    }
     if (this.action) return;
     if (e.pointerType === "mouse" && e.button === 2) return;
     if (!this.isDrawingPointer(e, role)) {
@@ -1138,7 +1171,7 @@ export class ViewportController {
       }
     }
 
-    const pressure = e.pointerType === "pen" ? e.pressure || 0.5 : 0.5;
+    const pressure = e.pointerType === "pen" ? (e.pressure > 0 ? e.pressure : 0) : 0.5;
     switch (st.tool) {
       case "pen":
       case "highlighter": {
@@ -1159,8 +1192,11 @@ export class ViewportController {
           straight: hl && st.highlighter.straight,
           shape: null,
           holdTimer: null,
+          hx: px,
+          hy: py,
           dash: !hl && st.pen.pen !== "pencil" && st.pen.dash && st.pen.dash !== "solid" ? st.pen.dash : undefined,
         };
+        if (pressure > 0) this.action.lastP = pressure;
         this.addStrokePoint(px, py, pressure);
         this.armHold();
         break;
@@ -1218,6 +1254,11 @@ export class ViewportController {
     const a = this.action;
     if (!a || a.kind !== "stroke" || !settingsStore.get().shapeHold || a.snap || a.straight) return;
     clearTimeout(a.holdTimer);
+    const n = a.pts.length;
+    if (n >= 3) {
+      a.hx = a.pts[n - 3];
+      a.hy = a.pts[n - 2];
+    }
     a.holdTimer = setTimeout(() => {
       if (this.action !== a || a.pts.length < 9) return;
       const shp = recognizeShape(a.pts);
@@ -1239,8 +1280,7 @@ export class ViewportController {
     }, 550);
   }
 
-  private addStrokePoint(x: number, y: number, pr: number) {
-    const a = this.action;
+  private addStrokePoint(x: number, y: number, pr: number, a: Action | null = this.action) {
     if (!a || a.kind !== "stroke") return;
     if (a.snap) {
       const q = projectOnLine(x, y, a.snap.ax, a.snap.ay, a.snap.ang);
@@ -1254,7 +1294,17 @@ export class ViewportController {
         dy = y - a.pts[n - 2];
       if (dx * dx + dy * dy < 0.04 / (this.zoom * this.zoom)) return;
     }
-    a.pts.push(round2(x), round2(y), round2(settingsStore.get().pressure ? pr : 0.5));
+    // pressure 0 means "not known yet" (Pencil touch-down): use the next real value instead
+    if (pr > 0 && n === 3 && a.pts[2] === 0) a.pts[2] = round2(Math.max(0.02, pr));
+    const stored = pr > 0 ? Math.max(0.02, pr) : 0;
+    a.pts.push(round2(x), round2(y), round2(settingsStore.get().pressure ? stored : 0.5));
+  }
+
+  /** Pen pressure for a sample: iPad reports 0 at touch-down and lift-off, so carry the last real value. */
+  private pressureOf(e: PointerEvent, a: StrokeAction): number {
+    if (e.pointerType !== "pen") return 0.5;
+    if (e.pressure > 0) return (a.lastP = e.pressure);
+    return a.lastP ?? 0;
   }
 
   private onMove(e: PointerEvent) {
@@ -1312,12 +1362,13 @@ export class ViewportController {
         for (const ce of list) {
           const lp = this.local(ce);
           const w = this.toWorld(lp.x, lp.y);
-          this.addStrokePoint(w.x - r.x, w.y - r.y, ce.pointerType === "pen" ? ce.pressure || 0.5 : 0.5);
+          this.addStrokePoint(w.x - r.x, w.y - r.y, this.pressureOf(ce, a));
         }
+        // draw-and-hold: only a pen that stays put snaps (slow writing keeps moving away from the anchor)
         const n = a.pts.length;
-        if (n >= 6) {
-          const moved = Math.hypot(a.pts[n - 3] - a.pts[n - 6], a.pts[n - 2] - a.pts[n - 5]) * this.zoom;
-          if (moved > 1.5) {
+        if (n >= 3) {
+          const moved = Math.hypot(a.pts[n - 3] - a.hx, a.pts[n - 2] - a.hy) * this.zoom;
+          if (moved > 3) {
             a.shape = null;
             this.armHold();
           }
@@ -1464,6 +1515,13 @@ export class ViewportController {
           next.push(it);
           continue;
         }
+        // rubbing inside a filled shape (not on its outline) removes just the fill
+        if (it.fill && it.closed && !strokeHitBySegment(it, ax, ay, bx, by, r) && fillHit(it, ax, ay, bx, by)) {
+          const { fill: _f, ...rest } = it;
+          next.push(rest);
+          changed = true;
+          continue;
+        }
         if (st.mode === "stroke") {
           if (strokeHitBySegment(it, ax, ay, bx, by, r)) changed = true;
           else next.push(it);
@@ -1504,6 +1562,15 @@ export class ViewportController {
       case "stroke": {
         clearTimeout(a.holdTimer);
         if (!a.pts.length) break;
+        // the lift-off point (it can differ from the last move on a quick flick)
+        const r = this.rectOf(a.pageId);
+        if (r && !a.shape && (e.clientX || e.clientY)) {
+          const lp = this.local(e);
+          const w = this.toWorld(lp.x, lp.y);
+          this.addStrokePoint(w.x - r.x, w.y - r.y, a.lastP ?? (e.pointerType === "pen" ? 0 : 0.5), a);
+        }
+        // still no real pressure (a tap): a medium dot
+        if (a.pts.length === 3 && a.pts[2] === 0) a.pts[2] = 0.5;
         // Scribble to erase: a back-and-forth scrub over ink removes the ink it covers instead of adding a stroke.
         if (!a.shape && !a.snap && !a.straight && a.pen !== "highlighter" && settingsStore.get().scribbleErase !== false && isScribble(a.pts)) {
           const items = this.pageItems(a.pageId);
@@ -1566,8 +1633,13 @@ export class ViewportController {
           } else if (a.pts.length >= 6) {
             s.addItems(a.pageId, [{ id: uid(), kind: "stroke", pen: "ballpoint", color: st.color, width: st.width, pts: a.pts, t0: a.t0, t1: Date.now() }], "Draw");
           }
-        } else if (Math.hypot(a.x1 - a.x0, a.y1 - a.y0) > 3) {
-          const shp = dragShape(st.kind, a.x0, a.y0, a.x1, a.y1, st.width);
+        } else if (st.kind.startsWith("graph-")) {
+          // a graph: sized by the drag (a tap places a standard-size one), in the shape colour and width
+          const box = this.shapeBox(a, st.kind);
+          s.addItems(a.pageId, graphItems({ kind: st.kind.slice(6) as GraphKind, ...box, color: st.color, width: st.width, grid: st.graph.grid, xMax: st.graph.xMax, yMax: st.graph.yMax }), "Graph");
+        } else {
+          const box = this.shapeBox(a, st.kind);
+          const shp = dragShape(st.kind as "line" | "arrow" | "rectangle" | "ellipse" | "triangle", box.x0, box.y0, box.x1, box.y1, st.width);
           xy = shp.xy;
           closed = shp.closed;
         }
@@ -1583,7 +1655,7 @@ export class ViewportController {
             t1: Date.now(),
             shape: true,
             closed,
-            ...(closed && st.fill ? { fill: st.fill } : {}),
+            ...(closed && st.filled ? { fill: shapeFill(st.color) } : {}),
           };
           s.addItems(a.pageId, [stroke], "Shape");
         }
@@ -1681,11 +1753,49 @@ export class ViewportController {
     if (Math.abs(vx) + Math.abs(vy) > 0.15) this.inertia = requestAnimationFrame(step);
   }
 
+  /**
+   * The box a dragged shape fills: snapped to square/circle/45 degrees where close (no Shift key on a tablet),
+   * or a standard-size shape centred on a tap.
+   */
+  private shapeBox(a: { x0: number; y0: number; x1: number; y1: number }, kind: ShapeTool): { x0: number; y0: number; x1: number; y1: number } {
+    const tap = Math.hypot(a.x1 - a.x0, a.y1 - a.y0) * this.zoom < 6;
+    if (tap) return tapBox(kind.startsWith("graph-") ? "graph" : kind, a.x0, a.y0, kind.startsWith("graph-") ? 180 : 90);
+    if (kind.startsWith("graph-")) return { x0: a.x0, y0: a.y0, x1: a.x1, y1: a.y1 };
+    const e = snapDrag(kind, a.x0, a.y0, a.x1, a.y1);
+    return { x0: a.x0, y0: a.y0, x1: e.x1, y1: e.y1 };
+  }
+
+  /** Commit (pen stroke, erase) or drop whatever pointer `pid` was doing, as if it had lifted where it last was. */
+  private finishLost(pid: number) {
+    const a = this.action;
+    if (!a || !("pid" in a) || a.pid !== pid) return;
+    const ptr = this.pointers.get(pid);
+    if (a.kind === "stroke" || a.kind === "erase") {
+      this.onUp({ pointerId: pid, pointerType: ptr?.type ?? "pen", clientX: 0, clientY: 0, target: this.el } as unknown as PointerEvent);
+    } else this.dropAction(a);
+    this.pointers.delete(pid);
+  }
+
+  /** The page was hidden mid-gesture (pointer events may never arrive): keep the ink, forget the contacts. */
+  private abortInput() {
+    const a = this.action;
+    if (a && "pid" in a) this.finishLost(a.pid);
+    else if (a) this.action = null;
+    this.pointers.clear();
+    cancelAnimationFrame(this.inertia);
+    this.requestLive();
+  }
+
   private onCancel(e: PointerEvent) {
     // iPadOS cancels touches it decides were a palm, and any pointer when a system gesture takes over
     if (e.pointerType === "touch") palmGuard.touchUp(e.pointerId);
     this.pointers.delete(e.pointerId);
     const a = this.action;
+    // the pen's own ink is never thrown away: iPadOS cancels it when a system gesture or Scribble takes over
+    if (a && e.pointerType === "pen" && "pid" in a && a.pid === e.pointerId && (a.kind === "stroke" || a.kind === "erase")) {
+      this.onUp(e);
+      return;
+    }
     if (a && "pid" in a && a.pid === e.pointerId) {
       if (a.kind === "pan") {
         // keep a deliberate scroll, but undo the small nudge of a cancelled (palm) contact

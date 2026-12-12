@@ -4,7 +4,7 @@ import * as repo from "../storage/repo";
 import { uid } from "../model/util";
 import { translateItem } from "../engine/geometry";
 import { log } from "../state/store";
-import { mergeDocContent, mergePage, mergePageIds } from "../model/merge";
+import { mergeDocContent, mergeItems, mergePage, mergePageIds } from "../model/merge";
 
 type Entry =
   | { type: "items"; pageId: ID; before: Item[]; after: Item[]; label: string }
@@ -275,19 +275,36 @@ export class DocSession {
     this.undoStack.push(e);
     this.revert(e, false);
   }
+  /**
+   * Undo and redo change only what this device did. If the page changed since
+   * (another device's strokes arrived through sync, or another window), the step
+   * is applied on top of the page as it is now, so their work stays.
+   */
   private revert(e: Entry, back: boolean) {
     switch (e.type) {
-      case "items":
-        return this.applyItems(e.pageId, back ? e.before : e.after);
+      case "items": {
+        const [from, to] = back ? [e.after, e.before] : [e.before, e.after];
+        const cur = this.pages.get(e.pageId)?.items;
+        if (!cur) return;
+        return this.applyItems(e.pageId, cur === from || sameValue(cur, from) ? to : mergeItems(from, to, cur));
+      }
       case "page": {
-        const p = back ? e.before : e.after;
+        const [from, to] = back ? [e.after, e.before] : [e.before, e.after];
+        const now = this.pages.get(e.pageId);
+        if (!now) return;
+        const p = now === from ? to : mergePage(from, to, now);
         this.pages.set(e.pageId, { ...p, updated: Date.now() });
         this.dirty.add(e.pageId);
         this.schedule();
         return this.changed();
       }
       case "structure":
-        return this.applyStructure(back ? e.beforeIds : e.afterIds, e.pages, (back ? e.beforeDoc : e.afterDoc) ?? {});
+      {
+        const [from, to] = back ? [e.afterIds, e.beforeIds] : [e.beforeIds, e.afterIds];
+        // pages another device added or removed since stay as they are
+        const ids = sameValue(this.doc.pageIds, from) ? to : mergePageIds(from, to, this.doc.pageIds, new Set(to.filter((id) => !from.includes(id))));
+        return this.applyStructure(ids, e.pages, (back ? e.beforeDoc : e.afterDoc) ?? {});
+      }
       case "doc":
         this.doc = { ...this.doc, ...(back ? e.before : e.after) };
         this.docDirty = true;
@@ -401,6 +418,11 @@ export class DocSession {
     }
   }
 
+  /**
+   * Show what another window or device saved. Undo history is kept: each step
+   * only touches this device's own changes (see `revert`), so undo here never
+   * removes strokes that came from elsewhere.
+   */
   async reloadFromStorage() {
     const doc = await repo.getDoc(this.doc.id);
     if (!doc) return;
@@ -409,8 +431,11 @@ export class DocSession {
     this.doc = doc;
     this.pages = loaded.pages;
     this.base = { doc, pages: new Map(loaded.pages) };
-    this.undoStack = [];
-    this.redoStack = [];
+    this.libraryBase = pickLibraryFields(doc);
+    // steps whose page is gone (deleted elsewhere) can't be undone any more
+    const alive = (e: Entry) => (e.type === "items" || e.type === "page" ? this.pages.has(e.pageId) : true);
+    this.undoStack = this.undoStack.filter(alive);
+    this.redoStack = this.redoStack.filter(alive);
     this.changed();
   }
 }

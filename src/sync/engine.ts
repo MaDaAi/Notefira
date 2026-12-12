@@ -9,7 +9,12 @@
 //   local changed = rev !== syncedRev     remote changed = file.nfRev !== remoteRev
 //
 //   neither  -> nothing          local only  -> upload
-//   remote   -> download         both        -> conflict: keep both copies
+//   remote   -> download         both        -> merge both devices' edits
+//
+// To merge, each device remembers the notebook as it was last synced
+// (`syncBase:<id>`): the version both devices started from. Strokes, text and
+// pages added on either device are all kept. When that version isn't known
+// (synced by an older Notefira) both versions are kept as separate copies.
 //
 // Safety rules (each one has a test in tests/sync.test.ts):
 // - A notebook linked to one Google account is never synced into another one by
@@ -31,6 +36,7 @@ import type { Asset, Deck, Doc, Folder, ID, SyncIssue } from "../model/types";
 import { contentChecksum, decodeFile, encodeFile, remapIds, safeParse, sha256Hex, validateFolder, validateDeck, type NotefiraFile } from "../model/format";
 import { assetHash, collectDocFile, storeNotefira, storeNotefiraIf } from "../services/transfer";
 import { fnv1a, uid } from "../model/util";
+import { mergeNotebook, type NotebookVersion } from "../model/merge";
 
 export interface SyncProgress {
   phase: string;
@@ -42,6 +48,8 @@ export interface SyncReport {
   uploaded: number;
   downloaded: number;
   conflicts: number;
+  /** Notebooks changed on two devices whose edits were combined. */
+  merged: number;
   trashed: number;
   /** Downloads postponed because the notebook was edited meanwhile; the next run resolves them. */
   deferred: number;
@@ -313,7 +321,7 @@ async function verifyStoredCopy(copyFile: NotefiraFile, original: NotefiraFile, 
 
 export async function syncOnce(drive: DriveApi, account: string, onProgress: (p: SyncProgress) => void = () => {}): Promise<SyncReport> {
   account = accountKey(account);
-  const report: SyncReport = { uploaded: 0, downloaded: 0, conflicts: 0, trashed: 0, deferred: 0, duplicates: 0, removedFromDrive: 0, attention: 0, errors: [] };
+  const report: SyncReport = { uploaded: 0, downloaded: 0, conflicts: 0, merged: 0, trashed: 0, deferred: 0, duplicates: 0, removedFromDrive: 0, attention: 0, errors: [] };
   onProgress({ phase: "Connecting to Google Drive", done: 0, total: 1 });
   // has this device synced with this account before? (then a missing folder means it was deleted, not "never created")
   const syncedBefore = (await repo.listDocs()).some((d) => d.remoteId && d.syncAccount === account) || (await db.kvGet<string | null>(`driveRoot:${account}`, null)) !== null;
@@ -517,7 +525,7 @@ export async function syncOnce(drive: DriveApi, account: string, onProgress: (p:
 
   let done = 0;
   for (const w of work) {
-    onProgress({ phase: w.kind === "up" ? "Uploading" : w.kind === "conflict" ? "Keeping both versions" : w.kind === "new" ? "Restoring from Google Drive" : "Downloading", done, total: work.length });
+    onProgress({ phase: w.kind === "up" ? "Uploading" : w.kind === "conflict" ? "Combining edits" : w.kind === "new" ? "Restoring from Google Drive" : "Downloading", done, total: work.length });
     try {
       switch (w.kind) {
         case "up": {
@@ -538,10 +546,16 @@ export async function syncOnce(drive: DriveApi, account: string, onProgress: (p:
           if (await downloadDoc(drive, account, w.file!, remoteAssets, w.doc)) report.downloaded++;
           else report.deferred++;
           break;
-        case "conflict":
-          await resolveConflict(drive, root, account, w.doc!, w.file!, remoteAssets);
-          report.conflicts++;
+        case "conflict": {
+          const how = await mergeConflict(drive, root, account, w.doc!, w.file!, remoteAssets);
+          if (how === "merged") report.merged++;
+          else if (how === "deferred") report.deferred++;
+          else {
+            await resolveConflict(drive, root, account, w.doc!, w.file!, remoteAssets);
+            report.conflicts++;
+          }
           break;
+        }
       }
     } catch (e: any) {
       if (e instanceof DamagedFile) {
@@ -609,6 +623,7 @@ async function uploadDoc(drive: DriveApi, root: string, account: string, d: Doc,
     remote = fresh ? await drive.update(file.id, name, DOC_MIME, props, bytes) : await drive.create(root, name, DOC_MIME, props, bytes);
   } else remote = await drive.create(root, name, DOC_MIME, props, bytes);
   await patchDoc(d.id, { remoteId: remote.id, remoteRev: nfRev, syncedRev: startRev, syncAccount: account, syncIssue: undefined });
+  await saveSyncBase(d.id, nfRev, nf);
   return { remote: { ...remote, appProperties: props }, hash: nf.integrity!.hash };
 }
 
@@ -725,9 +740,56 @@ async function downloadDoc(drive: DriveApi, account: string, file: RemoteFile, r
   nf.doc = { ...nf.doc, rev, syncedRev: rev, remoteRev: file.appProperties?.nfRev ?? "", remoteId: file.id, syncAccount: account, syncIssue: undefined };
   const stored = await storeNotefiraIf(nf, { keepIds: true, expectRev: local ? local.rev : null, dropPages });
   if (!stored) return false;
+  await saveSyncBase(nf.doc.id, nf.doc.remoteRev ?? "", nf);
   repo.emit("doc:" + nf.doc.id, false);
   repo.emit("doc-reload:" + nf.doc.id);
   return true;
+}
+
+/** The notebook as it is in Drive at `remoteRev` (what this device last uploaded or downloaded). */
+interface SyncBase extends NotebookVersion {
+  remoteRev: string;
+}
+const baseKey = (docId: ID) => "syncBase:" + docId;
+
+async function saveSyncBase(docId: ID, remoteRev: string, nf: NotefiraFile) {
+  const base: SyncBase = { remoteRev, doc: nf.doc, pages: nf.pages };
+  await db.kvSet(baseKey(docId), base);
+}
+
+/**
+ * Both devices changed the notebook: combine the edits into one version, then
+ * upload it. Returns "merged", "deferred" (the notebook changed here meanwhile;
+ * the next run tries again) or "no-base" (the version both started from isn't
+ * known, so the edits can't be told apart).
+ */
+async function mergeConflict(drive: DriveApi, root: string, account: string, local: Doc, file: RemoteFile, remoteAssets: Attachments): Promise<"merged" | "deferred" | "no-base"> {
+  const remoteRev = file.appProperties?.nfRev ?? "";
+  const base = await db.kvGet<SyncBase | null>(baseKey(local.id), null);
+  if (!base || base.remoteRev !== (local.remoteRev ?? "") || !Array.isArray(base.pages) || !base.doc) return "no-base";
+  const nf = await fetchDocFile(drive, file);
+  await ensureAssets(drive, nf, remoteAssets);
+  await beforeApply(local.id);
+  const cur = await repo.getDoc(local.id);
+  if (!cur) return "deferred";
+  const { pages, corrupted } = await repo.loadPages(cur);
+  if (corrupted.length || cur.pageIds.some((id) => !pages.has(id))) return "no-base"; // can't trust this copy: keep both instead
+  // a version to go back to (at most one every 10 minutes: two devices writing at once merge often)
+  const last = (await repo.listRevisions(local.id).catch(() => []))[0];
+  if (!last || Date.now() - last.created > 10 * 60 * 1000) await repo.snapshotDoc(local.id, "Before combining edits from another device");
+  const mine: NotebookVersion = { doc: cur, pages: cur.pageIds.map((id) => pages.get(id)!) };
+  const merged = mergeNotebook(base, mine, { doc: nf.doc, pages: nf.pages });
+  const keep = new Set(merged.pages.map((p) => p.id));
+  const dropPages = (await db.keysByIndex("pages", "docId", local.id)).filter((k) => !keep.has(String(k)));
+  // still "changed here" (syncedRev unchanged) so it uploads, but now based on the Drive version
+  const doc: Doc = { ...merged.doc, rev: cur.rev + 1, updated: Date.now(), remoteRev, remoteId: file.id, syncAccount: account, syncIssue: undefined };
+  const stored = await storeNotefiraIf({ ...nf, doc, pages: merged.pages, assets: [], recordings: nf.recordings }, { keepIds: true, expectRev: cur.rev, dropPages });
+  if (!stored) return "deferred";
+  await saveSyncBase(local.id, remoteRev, nf);
+  repo.emit("doc:" + local.id, false);
+  repo.emit("doc-reload:" + local.id);
+  await uploadDoc(drive, root, account, (await repo.getDoc(local.id))!, file, remoteAssets);
+  return "merged";
 }
 
 async function resolveConflict(drive: DriveApi, root: string, account: string, local: Doc, file: RemoteFile, remoteAssets: Attachments) {

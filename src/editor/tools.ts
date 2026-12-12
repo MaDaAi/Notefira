@@ -3,7 +3,14 @@ import type { PenKind, StrokeDash, TextEl, ToolId } from "../model/types";
 import { kvGet, kvSet } from "../storage/db";
 import { isDark } from "../model/templates";
 
-export type ShapeTool = "auto" | "line" | "arrow" | "rectangle" | "ellipse" | "triangle";
+export type GraphKind = "quadrant1" | "half" | "four" | "axes3d";
+export type ShapeTool = "auto" | "line" | "arrow" | "rectangle" | "ellipse" | "triangle" | `graph-${GraphKind}`;
+
+/** Fill colour for a filled shape: the outline colour at about 20% opacity. */
+export function shapeFill(color: string): string {
+  const hex = /^#([0-9a-f]{6})$/i.exec(color)?.[1];
+  return hex ? `#${hex}33` : "#13131333";
+}
 
 export interface ToolState {
   tool: ToolId;
@@ -11,7 +18,8 @@ export interface ToolState {
   highlighter: { color: string; width: number; straight: boolean; opacity: number; stabilization: number };
   /** "stroke" removes whole strokes; "precision" (shown as Standard) erases generously; "exact" (Precise) cuts exactly under the eraser. */
   eraser: { mode: "stroke" | "precision" | "exact"; size: number; highlighterOnly: boolean };
-  shapes: { kind: ShapeTool; color: string; width: number; fill: string | null };
+  /** `filled`: closed shapes get a light fill of their colour. `graph`: settings for the graph shapes (axes run -max..max where they go negative). */
+  shapes: { kind: ShapeTool; color: string; width: number; fill: string | null; filled: boolean; graph: { grid: boolean; xMax: number; yMax: number } };
   /** select: "touch" = anything the lasso touches (default); "enclose" = only items fully circled. */
   lasso: { mode: "freeform" | "rect"; select?: "touch" | "enclose" };
   text: Pick<TextEl, "font" | "size" | "color" | "bold" | "italic" | "underline" | "align">;
@@ -25,7 +33,7 @@ export const tools = createStore<ToolState>({
   pen: { pen: "ballpoint", color: "#130d0c", width: 1.8, stabilization: 0.45, dash: "solid" },
   highlighter: { color: "#ffe14d", width: 14, straight: false, opacity: 0.38, stabilization: 0.35 },
   eraser: { mode: "stroke", size: 10, highlighterOnly: false },
-  shapes: { kind: "auto", color: "#130d0c", width: 1.8, fill: null },
+  shapes: { kind: "auto", color: "#130d0c", width: 1.8, fill: null, filled: true, graph: { grid: true, xMax: 10, yMax: 10 } },
   lasso: { mode: "freeform", select: "touch" },
   text: { font: "sans", size: 16, color: "#130d0c", bold: false, italic: false, underline: false, align: "left" },
   ruler: false,
@@ -41,6 +49,7 @@ export async function loadTools() {
       ...saved,
       pen: { ...current.pen, ...(saved.pen ?? {}) },
       highlighter: { ...current.highlighter, ...(saved.highlighter ?? {}) },
+      shapes: { ...current.shapes, ...(saved.shapes ?? {}), graph: { ...current.shapes.graph, ...(saved.shapes?.graph ?? {}) } },
       ruler: false,
       zoombox: false,
     });

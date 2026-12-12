@@ -190,7 +190,10 @@ export class PalmGuard {
     if (p.mode === "off") return p.fingerDrawing ? "draw" : "navigate";
     const T = tuning(p);
     // 1. the pen is writing: every touch is a resting hand
-    if (this.penDown !== null) return "palm";
+    if (this.penDown !== null) {
+      if (this.lastPen && t - this.lastPen.t > STALE_MS) this.penDown = null; // pen events stopped: its lift was lost
+      else return "palm";
+    }
     // 2. part of a palm that is already down, or a third contact
     let others = 0;
     let firstOther: TouchState | null = null;

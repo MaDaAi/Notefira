@@ -322,6 +322,7 @@ export async function purgeDoc(id: ID) {
     recKeys.forEach((k) => w.del("recordings", k));
     revKeys.forEach((k) => w.del("revisions", k));
     textKeys.forEach((k) => w.del("texts", k));
+    w.del("kv", "syncBase:" + id); // sync's copy of the last-synced version
   });
   if (doc?.remoteId) {
     // remember which Drive version this device knew: if another device changed it since, sync keeps it instead of trashing it

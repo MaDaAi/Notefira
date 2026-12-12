@@ -305,3 +305,38 @@ export function shapeToPts(xy: number[]): number[] {
   for (let i = 0; i < xy.length; i += 2) out.push(Math.round(xy[i] * 100) / 100, Math.round(xy[i + 1] * 100) / 100, 0.5);
   return out;
 }
+
+/**
+ * Make a dragged shape come out the way it was meant on a tablet, where there is
+ * no Shift key: lines and arrows snap to horizontal, vertical and 45 degrees;
+ * rectangles and ellipses snap to a square or a circle when close to one.
+ * Returns the adjusted end point.
+ */
+export function snapDrag(kind: string, x0: number, y0: number, x1: number, y1: number): { x1: number; y1: number } {
+  const dx = x1 - x0,
+    dy = y1 - y0;
+  if (kind === "line" || kind === "arrow") {
+    const L = Math.hypot(dx, dy);
+    if (L < 1) return { x1, y1 };
+    const ang = Math.atan2(dy, dx);
+    const step = Math.PI / 4;
+    const near = Math.round(ang / step) * step;
+    if (Math.abs(ang - near) < (6 * Math.PI) / 180) return { x1: x0 + Math.cos(near) * L, y1: y0 + Math.sin(near) * L };
+    return { x1, y1 };
+  }
+  if (kind === "rectangle" || kind === "ellipse" || kind === "triangle") {
+    const w = Math.abs(dx),
+      h = Math.abs(dy);
+    if (w > 4 && h > 4 && Math.abs(w - h) / Math.max(w, h) < 0.12) {
+      const m = (w + h) / 2;
+      return { x1: x0 + Math.sign(dx) * m, y1: y0 + Math.sign(dy) * m };
+    }
+  }
+  return { x1, y1 };
+}
+
+/** A tap with the shape tool (no drag): the box of a default-size shape centred on the tap. */
+export function tapBox(kind: string, x: number, y: number, size = 90): { x0: number; y0: number; x1: number; y1: number } {
+  if (kind === "line" || kind === "arrow") return { x0: x - size / 2, y0: y, x1: x + size / 2, y1: y };
+  return { x0: x - size / 2, y0: y - size / 2, x1: x + size / 2, y1: y + size / 2 };
+}

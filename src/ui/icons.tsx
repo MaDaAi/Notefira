@@ -98,6 +98,11 @@ const P: Record<string, string> = {
   shapeRect: "M4.5 6.5h15v11h-15z",
   shapeEllipse: "M12 6c4.4 0 8 2.7 8 6s-3.6 6-8 6-8-2.7-8-6 3.6-6 8-6z",
   shapeTriangle: "M12 5 20 19H4z",
+  graphQ1: "M5 4v15h15 M3.5 6 5 4l1.5 2 M18 17.5l2 1.5-2 1.5",
+  graphHalf: "M12 4v15 M3 19h18 M10.5 6 12 4l1.5 2",
+  graphFour: "M12 3v18 M3 12h18",
+  graph3d: "M9 4v11h11 M9 15l-5 5",
+  fillShape: "M5 5h14v14H5z M5 13l8-8 M5 19 19 5 M11 19l8-8",
 };
 
 const FILLED = new Set(["bookmarkOn", "play", "star-filled"]);

@@ -1,8 +1,8 @@
 // Google Drive sync, end to end against an in-memory Drive. Each "device" is a
 // separate IndexedDB database; switching device closes one and opens the other.
 import "fake-indexeddb/auto";
-import { afterAll, describe, expect, it } from "vitest";
-import { closeDB, kvGet, put, setDbName } from "../src/storage/db";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { closeDB, kvGet, kvSet, put, setDbName } from "../src/storage/db";
 import * as repo from "../src/storage/repo";
 import { dismissDamagedRemote, notebookFileName, resolveSyncIssue, setBeforeApply, syncOnce, syncSummary, testHooks, type DamagedRemote } from "../src/sync/engine";
 import type { DriveApi, RemoteFile } from "../src/sync/drive";
@@ -124,6 +124,9 @@ async function texts(docId: string) {
   return d.pageIds.flatMap((id) => (pages.get(id)?.items ?? []).filter((i: any) => i.kind === "text").map((i: any) => i.text));
 }
 
+/** Forget the version both devices started from, so a conflict falls back to keeping both versions as copies. */
+const forgetBase = (id: string) => kvSet("syncBase:" + id, null);
+
 const doc = async (id: string) => (await repo.getDoc(id)) as Doc;
 
 /** A notebook with one image attachment. */
@@ -162,27 +165,47 @@ describe("Google Drive sync", () => {
     expect(drive.docFiles()).toHaveLength(1);
   });
 
-  it("edits travel both ways and an edit on two devices keeps both versions", async () => {
+  async function twoDevicesEdited(tag: string, forget: boolean) {
     const drive = new FakeDrive();
-    await device("conf-a");
+    await device(tag + "-a");
     const d = await repo.createDoc({ title: "Lecture" });
     await syncOnce(drive, A);
-    await device("conf-b");
+    await device(tag + "-b");
     await syncOnce(drive, A);
     await write(d.id, "from B");
     await syncOnce(drive, A);
-    await device("conf-a");
+    await device(tag + "-a");
     await syncOnce(drive, A);
     expect(await texts(d.id)).toEqual(["from B"]);
-
     await write(d.id, "A edit");
-    await device("conf-b");
+    await device(tag + "-b");
     await write(d.id, "B edit");
-    await device("conf-a");
+    if (forget) await forgetBase(d.id);
+    await device(tag + "-a");
     await syncOnce(drive, A);
-    await device("conf-b");
+    await device(tag + "-b");
     const r = await syncOnce(drive, A);
-    expect(r.conflicts).toBe(1);
+    return { drive, d, r, a: tag + "-a", b: tag + "-b" };
+  }
+
+  it("edits travel both ways and an edit on two devices is merged into one notebook", async () => {
+    const { drive, d, r, a } = await twoDevicesEdited("conf", false);
+    expect(r).toMatchObject({ merged: 1, conflicts: 0, errors: [] });
+    const sorted = async () => (await texts(d.id)).sort();
+    expect(await sorted()).toEqual(["A edit", "B edit", "from B"]);
+    expect((await repo.listDocs()).filter((x) => !x.deletedAt)).toHaveLength(1);
+    expect(drive.docFiles()).toHaveLength(1);
+    expect((await syncSummary(A)).conflicts).toBe(0);
+    await device(a);
+    const r2 = await syncOnce(drive, A);
+    expect(r2).toMatchObject({ downloaded: 1, conflicts: 0, merged: 0, errors: [] });
+    expect(await sorted()).toEqual(["A edit", "B edit", "from B"]);
+    expect((await repo.listDocs()).filter((x) => !x.deletedAt)).toHaveLength(1);
+  });
+
+  it("without a known common version, an edit on two devices keeps both versions as copies", async () => {
+    const { d, r } = await twoDevicesEdited("conf-nobase", true);
+    expect(r).toMatchObject({ conflicts: 1, merged: 0 });
     const all = (await repo.listDocs()).filter((x) => !x.deletedAt);
     expect(all).toHaveLength(2);
     const copy = all.find((x) => x.conflictOf === d.id)!;
@@ -381,7 +404,7 @@ describe("Google Drive sync", () => {
     expect((await kvGet<DamagedRemote[]>("damagedRemote", [])).length).toBe(1);
   });
 
-  it("an edit made while a download is in flight is kept (the next run keeps both versions)", async () => {
+  it("an edit made while a download is in flight is kept: the next run merges it with the remote edit", async () => {
     const drive = new FakeDrive();
     await device("race-a");
     const d = await repo.createDoc({ title: "Race" });
@@ -402,9 +425,33 @@ describe("Google Drive sync", () => {
     expect(await texts(d.id)).toEqual(["typed during download"]);
     expect(await kvGet("lastSync", 0)).toBeTruthy();
     const r2 = await syncOnce(drive, A);
+    expect(r2).toMatchObject({ merged: 1, conflicts: 0 });
+    expect((await repo.listDocs()).filter((x) => x.conflictOf === d.id)).toHaveLength(0);
+    expect((await texts(d.id)).sort()).toEqual(["remote edit", "typed during download"]);
+  });
+
+  it("an edit made while a download is in flight is kept without a known common version (both versions kept as copies)", async () => {
+    const drive = new FakeDrive();
+    await device("race2-a");
+    const d = await repo.createDoc({ title: "Race" });
+    await syncOnce(drive, A);
+    await device("race2-b");
+    await syncOnce(drive, A);
+    await write(d.id, "remote edit");
+    await syncOnce(drive, A);
+    await device("race2-a");
+    const docFileId = drive.docFile(d.id).meta.id;
+    drive.onDownload = async (id) => {
+      if (id !== docFileId) return;
+      drive.onDownload = null;
+      await write(d.id, "typed during download");
+    };
+    const r = await syncOnce(drive, A);
+    expect(r).toMatchObject({ downloaded: 0, deferred: 1 });
+    await forgetBase(d.id);
+    const r2 = await syncOnce(drive, A);
     expect(r2.conflicts).toBe(1);
-    const all = await repo.listDocs();
-    const copy = all.find((x) => x.conflictOf === d.id)!;
+    const copy = (await repo.listDocs()).find((x) => x.conflictOf === d.id)!;
     expect(await texts(d.id)).toEqual(["typed during download"]);
     expect(await texts(copy.id)).toEqual(["remote edit"]);
   });
@@ -782,7 +829,7 @@ describe("Google Drive folder and files", () => {
     expect(await kvGet<DamagedRemote[]>("damagedRemote", [])).toEqual([]);
   });
 
-  it("a conflict does not overwrite the Drive version until its local copy is verified", async () => {
+  it("without a known common version, a conflict does not overwrite the Drive version until its local copy is verified", async () => {
     const drive = new FakeDrive();
     await device("conf-verify-a");
     const d = await repo.createDoc({ title: "Both" });
@@ -793,6 +840,7 @@ describe("Google Drive folder and files", () => {
     await syncOnce(drive, A);
     await device("conf-verify-a");
     await write(d.id, "A version");
+    await forgetBase(d.id);
     const before = drive.docFile(d.id).data;
     testHooks.afterCopyStored = async (copyId) => {
       const { del } = await import("../src/storage/db");
@@ -814,7 +862,7 @@ describe("Google Drive folder and files", () => {
     expect(await texts(copy.id)).toEqual(["B version"]);
   });
 
-  it("both versions of a conflict are in Drive before anything is overwritten, so clearing this browser loses nothing", async () => {
+  it("without a known common version, both versions of a conflict are in Drive before anything is overwritten, so clearing this browser loses nothing", async () => {
     const drive = new FakeDrive();
     await device("cloud-conf-a");
     const d = await repo.createDoc({ title: "Essay" });
@@ -825,6 +873,7 @@ describe("Google Drive folder and files", () => {
     await syncOnce(drive, A);
     await device("cloud-conf-a");
     await write(d.id, "A's paragraph");
+    await forgetBase(d.id);
     expect((await syncOnce(drive, A)).conflicts).toBe(1);
     expect(drive.docFiles()).toHaveLength(2); // the shared file (A's version) and the conflicted copy (B's version)
     // this browser's storage is cleared: a fresh device restores both versions from Drive alone
@@ -836,7 +885,7 @@ describe("Google Drive folder and files", () => {
     expect(await texts(all.find((x) => x.id !== d.id)!.id)).toEqual(["B's paragraph"]);
   });
 
-  it("if the conflicted copy cannot be put in Drive, the Drive version is not overwritten, and the retry makes no second copy", async () => {
+  it("without a known common version, if the conflicted copy cannot be put in Drive, the Drive version is not overwritten, and the retry makes no second copy", async () => {
     const drive = new FakeDrive();
     await device("cloud-fail-a");
     const d = await repo.createDoc({ title: "Plan" });
@@ -847,6 +896,7 @@ describe("Google Drive folder and files", () => {
     await syncOnce(drive, A);
     await device("cloud-fail-a");
     await write(d.id, "A");
+    await forgetBase(d.id);
     const bVersion = drive.docFile(d.id).data;
     drive.failNext = { op: "create", error: Object.assign(new Error("Server error"), { status: 500 }) };
     const r = await syncOnce(drive, A);
@@ -961,7 +1011,7 @@ describe("Google Drive folder and files", () => {
     expect((await getAllByIndex<any>("recordings", "docId", d.id)).map((x) => x.title)).toEqual(["Q&A"]);
   });
 
-  it("conflict choices: keep mine moves the other copy to Trash (recoverable); keep both just clears the notice", async () => {
+  it("conflict choices (copy kept without a known common version): keep mine moves the other copy to Trash (recoverable); keep both just clears the notice", async () => {
     const { resolveConflictChoice } = await import("../src/sync/engine");
     for (const choice of ["keep-mine", "keep-both"] as const) {
       const drive = new FakeDrive();
@@ -974,6 +1024,7 @@ describe("Google Drive folder and files", () => {
       await syncOnce(drive, A);
       await device("choice-a-" + choice);
       await write(d.id, "A");
+      await forgetBase(d.id);
       await syncOnce(drive, A);
       const copy = (await repo.listDocs()).find((x) => x.conflictOf === d.id)!;
       await resolveConflictChoice(copy.id, choice);
@@ -1014,3 +1065,312 @@ describe("Google Drive folder and files", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// Merging edits made on two devices (three-way, against the last synced version)
+// ---------------------------------------------------------------------------
+describe("Google Drive sync: merging edits from two devices", () => {
+  const txt = (id: string, text: string, extra: object = {}) => ({ id, kind: "text", x: 10, y: 10, w: 100, h: 20, text, ...extra }) as any;
+
+  /** Change a notebook the way an editor save does. */
+  async function change(docId: string, fn: (d: Doc, pages: Map<string, any>) => { doc?: Doc; pages: any[]; removed?: string[] }) {
+    const d = (await repo.getDoc(docId))!;
+    const { pages } = await repo.loadPages(d);
+    const r = fn(d, pages);
+    await repo.savePages(r.doc ?? d, r.pages, r.removed ?? []);
+  }
+  const addItem = (docId: string, item: any, pageIndex = 0) =>
+    change(docId, (d, pages) => {
+      const p = pages.get(d.pageIds[pageIndex]);
+      return { pages: [{ ...p, items: [...p.items, item], updated: Date.now() }] };
+    });
+  const removeItem = (docId: string, itemId: string) =>
+    change(docId, (d, pages) => {
+      const p = pages.get(d.pageIds[0]);
+      return { pages: [{ ...p, items: p.items.filter((i: any) => i.id !== itemId), updated: Date.now() }] };
+    });
+  const editItem = (docId: string, itemId: string, text: string) =>
+    change(docId, (d, pages) => {
+      const p = pages.get(d.pageIds[0]);
+      return { pages: [{ ...p, items: p.items.map((i: any) => (i.id === itemId ? { ...i, text, x: i.x + 5 } : i)), updated: Date.now() }] };
+    });
+  const addPage = (docId: string, pageId: string, itemText: string, at?: number) =>
+    change(docId, (d) => {
+      const page = { id: pageId, docId, w: 595, h: 842, bg: d.defaultBg, items: [txt("i-" + pageId, itemText)], updated: Date.now() };
+      const ids = d.pageIds.slice();
+      ids.splice(at ?? ids.length, 0, pageId);
+      return { doc: { ...d, pageIds: ids }, pages: [page] };
+    });
+  const deletePage = (docId: string, pageId: string) =>
+    change(docId, (d) => ({ doc: { ...d, pageIds: d.pageIds.filter((x) => x !== pageId) }, pages: [], removed: [pageId] }));
+  const layout = async (docId: string) => {
+    const d = (await repo.getDoc(docId))!;
+    const { pages } = await repo.loadPages(d);
+    return d.pageIds.map((id) => ({ id, texts: pages.get(id)!.items.map((i: any) => i.text ?? i.id).sort() }));
+  };
+  const flat = async (docId: string) => (await layout(docId)).flatMap((p) => p.texts);
+
+  /** Notebook with a base page holding "one" and "two", synced to both devices. Leaves device `<tag>-a` active. */
+  async function setup(tag: string) {
+    const drive = new FakeDrive();
+    await device(tag + "-a");
+    const d = await repo.createDoc({ title: "Shared" });
+    await addItem(d.id, txt("one", "one"));
+    await addItem(d.id, txt("two", "two"));
+    await syncOnce(drive, A);
+    await device(tag + "-b");
+    await syncOnce(drive, A);
+    await device(tag + "-a");
+    return { drive, d, a: tag + "-a", b: tag + "-b" };
+  }
+  /** A syncs first (plain upload), then B hits the conflict and merges, then A downloads the result. */
+  async function converge(drive: FakeDrive, a: string, b: string) {
+    await device(a);
+    const ra = await syncOnce(drive, A);
+    await device(b);
+    const rb = await syncOnce(drive, A);
+    await device(a);
+    const ra2 = await syncOnce(drive, A);
+    return { ra, rb, ra2 };
+  }
+
+  it("both devices add strokes and text to the same page: everything is kept on both devices", async () => {
+    const { drive, d, a, b } = await setup("m-add");
+    await addItem(d.id, txt("a1", "A one"));
+    await addItem(d.id, { id: "a2", kind: "stroke", pen: "ballpoint", color: "#000000", width: 2, t0: 1, t1: 2, pts: [0, 0, 1, 1, 1, 1, 2, 2, 1] });
+    await device(b);
+    await addItem(d.id, txt("b1", "B one"));
+    await addItem(d.id, txt("b2", "B two"));
+    const { rb } = await converge(drive, a, b);
+    expect(rb).toMatchObject({ merged: 1, conflicts: 0, errors: [] });
+    const want = ["B one", "B two", "A one", "a2", "one", "two"].sort();
+    expect(await flat(d.id)).toEqual(want);
+    await device(b);
+    expect(await flat(d.id)).toEqual(want);
+    expect((await repo.listDocs()).filter((x) => !x.deletedAt)).toHaveLength(1);
+  });
+
+  it("an item one device erased is gone while the other device's new item is there", async () => {
+    const { drive, d, a, b } = await setup("m-erase");
+    await removeItem(d.id, "one");
+    await device(b);
+    await addItem(d.id, txt("b1", "B new"));
+    await converge(drive, a, b);
+    for (const dev of [b, a]) {
+      await device(dev);
+      expect(await flat(d.id)).toEqual(["B new", "two"].sort());
+    }
+  });
+
+  it("an item one device deleted but the other changed keeps the changed item", async () => {
+    const { drive, d, a, b } = await setup("m-delchg");
+    await removeItem(d.id, "one");
+    await device(b);
+    await editItem(d.id, "one", "one moved by B");
+    await converge(drive, a, b);
+    for (const dev of [b, a]) {
+      await device(dev);
+      expect(await flat(d.id)).toEqual(["one moved by B", "two"].sort());
+    }
+  });
+
+  it("both devices add a different page: both pages are there, in the same order on both", async () => {
+    const { drive, d, a, b } = await setup("m-pages");
+    await addPage(d.id, "pg-a", "page from A");
+    await device(b);
+    await addPage(d.id, "pg-b", "page from B");
+    const { rb } = await converge(drive, a, b);
+    expect(rb.merged).toBe(1);
+    await device(b);
+    const lb = await layout(d.id);
+    expect(lb).toHaveLength(3);
+    expect(lb[0].texts).toEqual(["one", "two"]); // the original page stays first
+    expect(lb.map((p) => p.id).sort()).toEqual([lb[0].id, "pg-a", "pg-b"].sort());
+    expect(lb.flatMap((p) => p.texts).sort()).toEqual(["one", "page from A", "page from B", "two"]);
+    await device(a);
+    expect((await layout(d.id)).map((p) => p.id)).toEqual(lb.map((p) => p.id));
+  });
+
+  it("a page one device deleted but the other wrote on is kept", async () => {
+    const { drive, d, a, b } = await setup("m-delpage");
+    await addPage(d.id, "pg-x", "x original");
+    await syncOnce(drive, A);
+    await device(b);
+    await syncOnce(drive, A);
+    await device(a);
+    await deletePage(d.id, "pg-x");
+    await device(b);
+    await addItem(d.id, txt("bx", "B wrote on x"), 1);
+    await converge(drive, a, b);
+    for (const dev of [b, a]) {
+      await device(dev);
+      const l = await layout(d.id);
+      expect(l.map((p) => p.id)).toContain("pg-x");
+      expect(l.find((p) => p.id === "pg-x")!.texts).toEqual(["B wrote on x", "x original"]);
+    }
+  });
+
+  it("a page both devices left alone and one deleted is deleted everywhere", async () => {
+    const { drive, d, a, b } = await setup("m-delpage2");
+    await addPage(d.id, "pg-y", "y original");
+    await syncOnce(drive, A);
+    await device(b);
+    await syncOnce(drive, A);
+    await device(a);
+    await deletePage(d.id, "pg-y");
+    await device(b);
+    await addItem(d.id, txt("bz", "B text"));
+    await converge(drive, a, b);
+    for (const dev of [b, a]) {
+      await device(dev);
+      expect((await layout(d.id)).map((p) => p.id)).not.toContain("pg-y");
+      expect(await flat(d.id)).toEqual(["B text", "one", "two"].sort());
+    }
+  });
+
+  it("a title renamed on one device and strokes added on the other are both applied", async () => {
+    const { drive, d, a, b } = await setup("m-title");
+    await repo.saveDoc({ ...(await doc(d.id)), title: "Renamed on A" });
+    await device(b);
+    await addItem(d.id, txt("b1", "B stroke"));
+    await converge(drive, a, b);
+    for (const dev of [b, a]) {
+      await device(dev);
+      expect((await doc(d.id)).title).toBe("Renamed on A");
+      expect(await flat(d.id)).toEqual(["B stroke", "one", "two"].sort());
+    }
+  });
+
+  it("a title renamed on the device that merges and strokes added on the other are both applied", async () => {
+    const { drive, d, a, b } = await setup("m-title2");
+    await addItem(d.id, txt("a1", "A stroke"));
+    await device(b);
+    await repo.saveDoc({ ...(await doc(d.id)), title: "Renamed on B" });
+    await converge(drive, a, b);
+    for (const dev of [b, a]) {
+      await device(dev);
+      expect((await doc(d.id)).title).toBe("Renamed on B");
+      expect(await flat(d.id)).toEqual(["A stroke", "one", "two"].sort());
+    }
+  });
+
+  it("three rounds of back-and-forth edits converge to identical content, and then nothing more syncs", async () => {
+    const { drive, d, a, b } = await setup("m-rounds");
+    for (let round = 1; round <= 3; round++) {
+      await device(a);
+      await addItem(d.id, txt(`a${round}`, `A${round}`));
+      if (round === 2) await removeItem(d.id, "one");
+      await device(b);
+      await addItem(d.id, txt(`b${round}`, `B${round}`));
+      if (round === 3) await editItem(d.id, "two", "two edited");
+      const { rb } = await converge(drive, a, b);
+      expect(rb).toMatchObject({ merged: 1, conflicts: 0, errors: [] });
+    }
+    const want = ["A1", "A2", "A3", "B1", "B2", "B3", "two edited"].sort();
+    await device(a);
+    const la = await layout(d.id);
+    await device(b);
+    const lb = await layout(d.id);
+    expect(la).toEqual(lb);
+    expect(await flat(d.id)).toEqual(want);
+    for (const dev of [a, b, a, b]) {
+      await device(dev);
+      expect(await syncOnce(drive, A)).toMatchObject({ uploaded: 0, downloaded: 0, merged: 0, conflicts: 0, deferred: 0, errors: [] });
+    }
+    expect(drive.docFiles()).toHaveLength(1);
+    expect((await repo.listDocs()).filter((x) => !x.deletedAt)).toHaveLength(1);
+  });
+
+  it("the merged file in Drive is valid, and a third device downloads it cleanly", async () => {
+    const { drive, d, a, b } = await setup("m-valid");
+    await addItem(d.id, txt("a1", "A one"));
+    await device(b);
+    await addItem(d.id, txt("b1", "B one"));
+    await converge(drive, a, b);
+    const obj = await decodeJson(drive.docFile(d.id).data);
+    expect(obj.doc.id).toBe(d.id);
+    expect(obj.pages).toHaveLength(1);
+    expect(obj.pages[0].items.map((i: any) => i.text ?? i.id).sort()).toEqual(["A one", "B one", "one", "two"].sort());
+    await device("m-valid-c");
+    const r = await syncOnce(drive, A);
+    expect(r).toMatchObject({ downloaded: 1, errors: [], conflicts: 0 });
+    expect(await flat(d.id)).toEqual(["A one", "B one", "one", "two"].sort());
+    expect(await syncOnce(drive, A)).toMatchObject({ uploaded: 0, downloaded: 0 });
+  });
+
+  it("a local edit made while the other version is downloading is merged in, nothing is lost", async () => {
+    const { drive, d, a, b } = await setup("m-during");
+    await addItem(d.id, txt("a1", "A one"));
+    await device(b);
+    await addItem(d.id, txt("b1", "B one"));
+    await device(a);
+    await syncOnce(drive, A);
+    await device(b);
+    const fileId = drive.docFile(d.id).meta.id;
+    drive.onDownload = async (id) => {
+      if (id !== fileId) return;
+      drive.onDownload = null;
+      await addItem(d.id, txt("b2", "B typed during sync"));
+    };
+    const r = await syncOnce(drive, A);
+    expect(r.errors).toEqual([]);
+    expect(r.conflicts).toBe(0);
+    const want = ["A one", "B one", "B typed during sync", "one", "two"].sort();
+    // whether it was merged straight away or deferred to the next run, no edit is lost
+    if (r.deferred) await syncOnce(drive, A);
+    expect(await flat(d.id)).toEqual(want);
+    await device(a);
+    await syncOnce(drive, A);
+    expect(await flat(d.id)).toEqual(want);
+    await device(b);
+    await syncOnce(drive, A);
+    expect(await syncOnce(drive, A)).toMatchObject({ uploaded: 0, downloaded: 0 });
+  });
+
+  it("a local edit made after the merge was prepared defers it: nothing is lost and the next run merges", async () => {
+    const { drive, d, a, b } = await setup("m-defer");
+    await addItem(d.id, txt("a1", "A one"));
+    await device(b);
+    await addItem(d.id, txt("b1", "B one"));
+    await device(a);
+    await syncOnce(drive, A);
+    await device(b);
+    const before = drive.docFile(d.id).data;
+    const orig = repo.snapshotDoc;
+    const spy = vi.spyOn(repo, "snapshotDoc").mockImplementation(async (...args) => {
+      spy.mockRestore();
+      await orig(...args);
+      await addItem(d.id, txt("b2", "B typed mid-merge")); // after the local copy was read
+    });
+    let r;
+    try {
+      r = await syncOnce(drive, A);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(r).toMatchObject({ deferred: 1, merged: 0, conflicts: 0, errors: [] });
+    expect(drive.docFile(d.id).data).toBe(before); // Drive untouched
+    expect(await flat(d.id)).toEqual(["B one", "B typed mid-merge", "one", "two"].sort());
+    const r2 = await syncOnce(drive, A);
+    expect(r2).toMatchObject({ merged: 1, conflicts: 0, errors: [] });
+    const want = ["A one", "B one", "B typed mid-merge", "one", "two"].sort();
+    expect(await flat(d.id)).toEqual(want);
+    await device(a);
+    await syncOnce(drive, A);
+    expect(await flat(d.id)).toEqual(want);
+  });
+
+  it("a merged notebook that changes again locally uploads on top of the merge", async () => {
+    const { drive, d, a, b } = await setup("m-after");
+    await addItem(d.id, txt("a1", "A one"));
+    await device(b);
+    await addItem(d.id, txt("b1", "B one"));
+    await converge(drive, a, b);
+    await device(b);
+    await addItem(d.id, txt("b2", "B later"));
+    expect(await syncOnce(drive, A)).toMatchObject({ uploaded: 1, conflicts: 0 });
+    await device(a);
+    expect(await syncOnce(drive, A)).toMatchObject({ downloaded: 1, conflicts: 0 });
+    expect(await flat(d.id)).toEqual(["A one", "B later", "B one", "one", "two"].sort());
+  });
+});
