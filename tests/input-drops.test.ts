@@ -308,12 +308,22 @@ describe("input drops (simulated Pointer Events through the real viewport)", () 
     expect(items()).toHaveLength(2);
   });
 
-  it("finger scroll right after the pen lifts, below/beside the pen, is a palm (intended, not a bug): nothing scrolls", () => {
+  it("a quick finger swipe right after the pen lifts (where the hand rests) scrolls: it starts as a palm, then the swipe gives it away", () => {
     pen(line(200, 300, 300, 300), { id: 1 });
     const sy = vp.sy;
     fire("pointerdown", { id: 40, kind: "touch", x: 280, y: 420 });
-    for (let y = 400; y > 200; y -= 40) fire("pointermove", { id: 40, kind: "touch", x: 280, y });
+    for (let y = 400; y > 200; y -= 40) fire("pointermove", { id: 40, kind: "touch", x: 280, y, dt: 16 });
     fire("pointerup", { id: 40, kind: "touch", x: 280, y: 200 });
+    expect(vp.sy).not.toBe(sy);
+    expect(items()).toHaveLength(1); // and it never drew
+  });
+
+  it("a palm sliding slowly right after the pen lifts stays a palm: nothing scrolls", () => {
+    pen(line(200, 300, 300, 300), { id: 1 });
+    const sy = vp.sy;
+    fire("pointerdown", { id: 42, kind: "touch", x: 280, y: 420 });
+    for (let i = 1; i <= 12; i++) fire("pointermove", { id: 42, kind: "touch", x: 280 + i * 3, y: 420 - i * 2, dt: 60 });
+    fire("pointerup", { id: 42, kind: "touch", x: 316, y: 396 });
     expect(vp.sy).toBe(sy);
   });
 

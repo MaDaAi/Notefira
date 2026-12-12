@@ -11,7 +11,8 @@
 import type { DocSession } from "./session";
 import type { ID, Item, LinkEl, Page, Stroke, TextEl } from "../model/types";
 import { shapeFill, tools, type GraphKind, type ShapeTool } from "./tools";
-import { settingsStore, updateSettings } from "../state/store";
+import { settingsStore, updateSettings, toast } from "../state/store";
+import { TapGestures } from "./tapGestures";
 import { palmGuard, trackPenActivity, tuning, type PalmPrefs, type TouchRole } from "./palm";
 
 function palmPrefs(): PalmPrefs {
@@ -41,6 +42,7 @@ import {
   pointInRect,
   type Rect,
   pointInPolygon,
+  isGridLine,
 } from "../engine/geometry";
 import { recognizeShape, dragShape, shapeToPts, snapDrag, tapBox } from "../engine/shapes";
 import { graphItems, graphPreview } from "../engine/graphs";
@@ -207,6 +209,8 @@ export class ViewportController {
   private ro: ResizeObserver;
   private disposers: (() => void)[] = [];
   private lastPointerWorld: { x: number; y: number } | null = null;
+  private taps = new TapGestures();
+  private lastPenAt = -Infinity;
   private sharpenTimer: any;
   readonly minZoom = 0.15;
   readonly maxZoom = 8;
@@ -236,6 +240,30 @@ export class ViewportController {
       this.hover = null;
       this.requestLive();
     });
+    // two-finger tap: undo, three-finger tap: redo (after the handlers above have finished with the touch)
+    on("pointerdown", (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (t !== this.live && t !== this.base && t !== this.el) return;
+      if (e.pointerType === "touch") this.taps.down(e.pointerId, e.clientX, e.clientY, e.timeStamp, this.lastPenAt);
+      else if (e.pointerType === "pen") ((this.lastPenAt = e.timeStamp), this.taps.pen());
+    });
+    on("pointermove", (e: PointerEvent) => {
+      if (e.pointerType === "touch") this.taps.move(e.pointerId, e.clientX, e.clientY);
+      else if (e.pointerType === "pen" && e.buttons) this.lastPenAt = e.timeStamp;
+    });
+    const tapEnd = (e: PointerEvent, cancel: boolean) => {
+      if (e.pointerType !== "touch") return;
+      const act = this.taps.up(e.pointerId, e.timeStamp, cancel);
+      if (!act || settingsStore.get().tapGestures === false || !this.session) return;
+      const s = this.session;
+      if (act === "undo" ? !s.canUndo : !s.canRedo) return;
+      const label = act === "undo" ? s.undoLabel : undefined;
+      act === "undo" ? s.undo() : s.redo();
+      this.setSelection(null);
+      toast(act === "undo" ? `Undo${label ? ": " + label : ""}` : "Redo", "info", undefined, 1400);
+    };
+    on("pointerup", (e: PointerEvent) => tapEnd(e, false));
+    on("pointercancel", (e: PointerEvent) => tapEnd(e, true));
     on("wheel", (e) => this.onWheel(e), { passive: false });
     // iPadOS Safari: a resting palm or a held finger otherwise brings up the text
     // magnifier (loupe) and selection highlight. Cancelling the touch default on the
@@ -1334,6 +1362,8 @@ export class ViewportController {
         shape: true,
         closed: shp.closed,
         ...(a.dash ? { dash: a.dash } : {}),
+        // pen shapes get the same light fill as the Shapes tool when Fill is on
+        ...(shp.closed && a.pen !== "highlighter" && tools.get().shapes.filled ? { fill: shapeFill(a.color) } : {}),
       };
       this.requestLive();
     }, 550);
@@ -1367,8 +1397,18 @@ export class ViewportController {
   }
 
   private onMove(e: PointerEvent) {
-    if (e.pointerType === "touch") palmGuard.touchMove(e.pointerId, e.timeStamp);
     const p = this.local(e);
+    if (e.pointerType === "touch" && palmGuard.touchMove(e.pointerId, e.timeStamp, e.clientX, e.clientY) && !this.action && !this.pointers.has(e.pointerId)) {
+      // a finger landed right after writing (so it was taken for the resting hand) but is swiping: scroll with it from here
+      this.pointers.set(e.pointerId, { x: p.x, y: p.y, type: "touch" });
+      try {
+        this.el.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      this.action = { kind: "pan", pid: e.pointerId, lx: p.x, ly: p.y, vx: 0, vy: 0, lt: performance.now(), moved: 6, tapX: p.x, tapY: p.y, sx0: this.sx, sy0: this.sy, slop: 0 };
+      return;
+    }
     const ptr = this.pointers.get(e.pointerId);
     if (ptr) {
       ptr.x = p.x;
@@ -1600,7 +1640,7 @@ export class ViewportController {
           changed = true;
           continue;
         }
-        if (it.kind !== "stroke" || (st.highlighterOnly && it.pen !== "highlighter")) {
+        if (it.kind !== "stroke" || (st.highlighterOnly && it.pen !== "highlighter") || (st.keepGrid !== false && isGridLine(it))) {
           next.push(it);
           continue;
         }

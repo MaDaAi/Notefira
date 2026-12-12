@@ -130,6 +130,11 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
       <ToolButton icon="highlighter" label="Highlighter" caret on={st.tool === "highlighter" && !tapeOn} ink={st.highlighter.color} onClick={(e) => pickHighlighter(false, e)} />
       <ToolButton icon="tape" label="Tape" caret on={tapeOn} ink={st.highlighter.color} onClick={(e) => pickHighlighter(true, e)} />
       <span className="tool-divider" />
+      {st.tool === "pen" && <>
+        <button className={`dock-toggle${settings.shapeHold ? " on" : ""}`} role="switch" aria-checked={settings.shapeHold} aria-label="Draw and hold for shapes" title="Hold the pen still at the end of a stroke to turn it into a clean shape" onClick={() => updateSettings({ shapeHold: !settings.shapeHold })}><Icon name="shapes" size={18} /><span>Shapes</span><i /></button>
+        <button className={`dock-toggle${st.shapes.filled ? " on" : ""}`} role="switch" aria-checked={st.shapes.filled} aria-label="Fill shapes" title="Fill closed shapes with a light tint of their colour" onClick={() => tools.set({ shapes: { ...st.shapes, filled: !st.shapes.filled } })}><Icon name="fillShape" size={18} /><span>Fill</span><i /></button>
+        <span className="tool-divider" />
+      </>}
       </>}
       {dock === "eraser" && <>
         <div className="dock-seg" role="radiogroup" aria-label="Eraser mode">
@@ -139,6 +144,7 @@ export function Toolbar({ centerTarget, onImage, onElements, onClearPage }: { ce
         {ERASER_SIZES.map((sz, i) => <button key={sz} className={`size-dot${st.eraser.size === sz ? " on" : ""}`} aria-pressed={st.eraser.size === sz} aria-label={`Eraser size ${i + 1}`} title={["Small", "Medium", "Large"][i]} onClick={() => tools.set({ eraser: { ...st.eraser, size: sz } })}><span style={{ width: 6 + i * 6, height: 6 + i * 6 }} /></button>)}
         <span className="tool-divider" />
         <button className={`tool-btn${st.eraser.highlighterOnly ? " on" : ""}`} aria-pressed={st.eraser.highlighterOnly} aria-label="Erase highlighter only" title="Erase highlighter only" onClick={() => tools.set({ eraser: { ...st.eraser, highlighterOnly: !st.eraser.highlighterOnly } })}><Icon name="highlighter" size={22} /></button>
+        <button className={`dock-toggle${st.eraser.keepGrid !== false ? " on" : ""}`} role="switch" aria-checked={st.eraser.keepGrid !== false} aria-label="Keep graph grids" title="Leave graph grid lines alone while erasing" onClick={() => tools.set({ eraser: { ...st.eraser, keepGrid: st.eraser.keepGrid === false } })}><Icon name="graphFour" size={18} /><span>Keep grid</span><i /></button>
         <button className="tool-btn" aria-label="Clear this page" title="Clear this page" onClick={onClearPage}><Icon name="trash" size={21} /></button>
       </>}
       {dock === "shapes" && <>

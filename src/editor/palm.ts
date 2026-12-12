@@ -105,7 +105,16 @@ interface TouchState {
   y: number;
   t: number;
   role: TouchRole;
+  /** Called a palm only because of when and where it landed (just after writing, where the hand rests). */
+  soft?: boolean;
+  /** Where and when it landed (for promoting a soft palm that turns out to be a swipe). */
+  x0?: number;
+  y0?: number;
+  t0?: number;
 }
+
+/** A soft palm that moves this far (CSS px), this fast (px per ms), is a finger swiping: it scrolls. */
+export const SWIPE = { dist: 30, speed: 0.45 };
 
 export type PenPhase = "down" | "move" | "hover" | "up" | "cancel";
 
@@ -154,10 +163,12 @@ export class PalmGuard {
 
   /** Classify a new touch contact. Width/height are the browser's contact size (1 or 0 when unknown). */
   touchDown(id: number, x: number, y: number, t: number, w = 0, h = 0): TouchRole {
+    this.softReason = false;
     const role = this.classify(x, y, t, w, h);
-    this.touches.set(id, { x, y, t, role });
+    this.touches.set(id, { x, y, t, role, soft: role === "palm" && this.softReason, x0: x, y0: y, t0: t });
     return role;
   }
+  private softReason = false;
 
   /** A first finger came down: every touch still remembered lost its lift and is forgotten. */
   forgetTouches() {
@@ -169,9 +180,25 @@ export class PalmGuard {
   }
 
   /** Keep a contact alive while it moves (so it isn't treated as stale). */
-  touchMove(id: number, t: number) {
+  /**
+   * Keep a contact alive while it moves. With a position: a contact that was called a palm only because of
+   * timing and place (just after writing) but then swipes away quickly is a finger after all. Returns true
+   * when it was just promoted to "navigate" (the caller starts scrolling with it).
+   */
+  touchMove(id: number, t: number, x?: number, y?: number): boolean {
     const s = this.touches.get(id);
-    if (s) s.t = Math.max(s.t, t - 1);
+    if (!s) return false;
+    s.t = Math.max(s.t, t - 1);
+    if (x === undefined || y === undefined || s.role !== "palm" || !s.soft || this.penDown !== null) return false;
+    const d = Math.hypot(x - (s.x0 ?? x), y - (s.y0 ?? y));
+    const dt = Math.max(1, t - (s.t0 ?? t));
+    if (d >= SWIPE.dist && d / dt >= SWIPE.speed) {
+      s.role = "navigate";
+      s.soft = false;
+      return true;
+    }
+    if (dt > 900) s.soft = false; // a hand resting, then slowly sliding: stays a palm
+    return false;
   }
 
   role(id: number): TouchRole | undefined {
@@ -187,6 +214,12 @@ export class PalmGuard {
   reset() {
     this.touches.clear();
     this.penDown = null;
+  }
+
+  /** "palm", but only by timing/place: a quick swipe can still turn it into scrolling. */
+  private soft(): TouchRole {
+    this.softReason = true;
+    return "palm";
   }
 
   private classify(x: number, y: number, t: number, w: number, h: number): TouchRole {
@@ -221,10 +254,10 @@ export class PalmGuard {
     if (firstOther && p.mode === "strict") return "palm";
     const stylusMode = p.mode !== "balanced" && (p.mode !== "auto" || p.stylusSeen);
     // 5. timing and place relative to the pen
-    if (stylusMode && t - this.lastInk < T.recentMs) return "palm"; // just lifted the pen: the hand is landing
+    if (stylusMode && t - this.lastInk < T.recentMs) return this.soft(); // just lifted the pen: the hand is landing
     if (this.lastPen) {
       const age = t - this.lastPen.t;
-      if (age < T.zoneMs && inPalmZone(x - this.lastPen.x, y - this.lastPen.y, p.hand, p.posture, T.zoneR)) return "palm";
+      if (age < T.zoneMs && inPalmZone(x - this.lastPen.x, y - this.lastPen.y, p.hand, p.posture, T.zoneR)) return this.soft();
     }
     return base;
   }

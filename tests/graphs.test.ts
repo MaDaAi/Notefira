@@ -233,21 +233,66 @@ describe("grid", () => {
     expect(thin.every((s) => s.width === Math.max(0.3, Math.min(0.8, 2 * 0.25)))).toBe(true);
     expect(strokes(off).every((s) => s.opacity === undefined)).toBe(true);
   });
-  it("grid lines end at the last tick, not at the box edge", () => {
+  // the same arrowhead length graphs.ts uses (box 100..400 x 100..300 by default)
+  const arrLenOf = (o: GraphOptions) => {
+    const w = Math.abs(o.x1 - o.x0), h = Math.abs(o.y1 - o.y0);
+    const fs = Math.min(14, Math.max(7, Math.min(w, h) / 22));
+    return Math.max(Math.min(10, Math.max(5, fs * 0.9)), o.width * 3.5);
+  };
+  it("grid lines run on past the last tick to just short of the arrowheads, never past the box", () => {
     for (const kind of ["quadrant1", "half", "four"] as GraphKind[]) {
-      const items = graphItems(base({ kind, grid: true }));
-      const grid = strokes(items).filter((s) => s.opacity === 0.16);
+      const o = base({ kind, grid: true });
+      const arr = arrLenOf(o);
+      const grid = strokes(graphItems(o)).filter((s) => s.opacity === 0.16);
       expect(grid.length).toBeGreaterThan(0);
+      const xsAll: number[] = [], ysAll: number[] = [];
       for (const g of grid) {
         const p = xy(g);
         for (let i = 0; i < p.length; i += 2) {
-          expect(p[i]).toBeGreaterThanOrEqual(100);
-          expect(p[i]).toBeLessThan(400);
-          expect(p[i + 1]).toBeGreaterThan(100);
-          expect(p[i + 1]).toBeLessThanOrEqual(300);
+          xsAll.push(p[i]);
+          ysAll.push(p[i + 1]);
         }
       }
+      expect(Math.min(...xsAll)).toBeGreaterThanOrEqual(o.x0);
+      expect(Math.max(...xsAll)).toBeLessThanOrEqual(o.x1);
+      expect(Math.min(...ysAll)).toBeGreaterThanOrEqual(o.y0);
+      expect(Math.max(...ysAll)).toBeLessThanOrEqual(o.y1);
+      // beyond the last tick: right end and top end are the arrow base, within arrLen(+1) of the box edge
+      expect(o.x1 - Math.max(...xsAll)).toBeLessThanOrEqual(arr + 1);
+      expect(Math.min(...ysAll) - o.y0).toBeLessThanOrEqual(arr + 1);
+      expect(o.x1 - Math.max(...xsAll)).toBeGreaterThan(0);
+      // and further than the last tick: the farthest tick is clearly inside that end
+      const ticks = strokes(graphItems(base({ kind, grid: false }))).filter((s) => s.width === Math.max(0.5, 2 * 0.7));
+      const lastTickX = Math.max(...ticks.flatMap((s) => xy(s).filter((_, i) => i % 2 === 0)));
+      expect(Math.max(...xsAll)).toBeGreaterThan(lastTickX);
+      if (kind === "four") {
+        expect(Math.min(...xsAll) - o.x0).toBeLessThanOrEqual(arr + 1);
+        expect(o.y1 - Math.max(...ysAll)).toBeLessThanOrEqual(arr + 1);
+      }
     }
+  });
+  it("grid strokes carry grid:true and validate; axes, ticks and arrows do not", () => {
+    const items = graphItems(base({ grid: true }));
+    const grid = strokes(items).filter((s) => s.opacity === 0.16);
+    expect(grid.every((s) => s.grid === true)).toBe(true);
+    expect(strokes(items).filter((s) => s.opacity !== 0.16).every((s) => !s.grid)).toBe(true);
+    for (const g of grid) expect(validateItem(JSON.parse(JSON.stringify(g)))).toBeTruthy();
+    expect(validateItem({ ...grid[0], grid: "yes" } as any)).toBeFalsy();
+  });
+  it("isGridLine: grid strokes and legacy faint shape strokes yes; axes, ticks, ink and highlighter no", async () => {
+    const { isGridLine } = await import("../src/engine/geometry");
+    const items = graphItems(base({ grid: true }));
+    for (const s of strokes(items)) expect(isGridLine(s)).toBe(s.opacity === 0.16);
+    const legacy = { ...strokes(items).find((s) => s.opacity === 0.16)!, grid: undefined } as Stroke;
+    delete (legacy as any).grid;
+    expect(isGridLine(legacy)).toBe(true);
+    const ink: Stroke = { id: "i", kind: "stroke", pen: "ballpoint", color: "#000", width: 2, pts: [0, 0, 1, 5, 5, 1], t0: 0, t1: 0 };
+    expect(isGridLine(ink)).toBe(false);
+    expect(isGridLine({ ...ink, shape: true })).toBe(false);
+    expect(isGridLine({ ...ink, opacity: 0.2 })).toBe(false); // faint but freehand
+    expect(isGridLine({ ...ink, shape: true, opacity: 0.38, pen: "highlighter" })).toBe(false);
+    expect(isGridLine({ ...ink, pen: "highlighter", opacity: 0.5, grid: undefined })).toBe(false);
+    expect(isGridLine(texts(items)[0])).toBe(false);
   });
   it("big scales stay small", () => {
     for (const kind of ["quadrant1", "half", "four"] as GraphKind[]) {
@@ -283,5 +328,28 @@ describe("graph labels near the origin", () => {
             expect(overlap, `${kind} ${xMax}/${yMax}: "${a.text}" overlaps "${b.text}"`).toBe(false);
           }
       }
+  });
+});
+
+describe("label placement by glyphs", () => {
+  it("y numbers have the middle of their digits within 1 unit of their tick, at several sizes", () => {
+    for (const kind of ["quadrant1", "half", "four"] as GraphKind[]) {
+      for (const [w, h] of [[160, 120], [300, 200], [400, 300], [600, 520]]) {
+        const items = graphItems(base({ kind, x0: 50, y0: 80, x1: 50 + w, y1: 80 + h, grid: false, labels: true }));
+        const hticks = strokes(items).filter((s) => {
+          const p = xy(s);
+          return p.length === 4 && p[1] === p[3] && Math.abs(p[2] - p[0]) < 12;
+        });
+        const tickYs = hticks.map((s) => xy(s)[1]);
+        const ylabels = texts(items).filter((tx) => tx.align === "right" && tx.text !== "0");
+        expect(ylabels.length).toBeGreaterThan(0);
+        for (const tx of ylabels) {
+          const baseline = tx.y + 4 + tx.size;
+          const middle = baseline - 0.36 * tx.size;
+          const nearest = Math.min(...tickYs.map((y) => Math.abs(y - middle)));
+          expect([kind, w, tx.text, nearest <= 1]).toEqual([kind, w, tx.text, true]);
+        }
+      }
+    }
   });
 });

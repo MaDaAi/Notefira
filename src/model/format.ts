@@ -275,6 +275,7 @@ export function validateItem(it: any): it is Item {
         optBool(it.closed) &&
         optBool(it.cutStart) &&
         optBool(it.cutEnd) &&
+        optBool(it.grid) &&
         (it.fill === undefined || isColor(it.fill)) &&
         (it.dash === undefined || oneOf(it.dash, ["dashed", "dotted"]))
       );

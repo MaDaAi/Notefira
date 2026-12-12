@@ -114,6 +114,8 @@ interface Layout {
   fs: number;
 }
 
+const TEXT_PAD = 4;
+
 const widthOf = (o: GraphOptions) => (isFinite(o.width) && o.width > 0 ? Math.min(o.width, 2000) : 2);
 
 function layout(o: GraphOptions, full: boolean): Layout {
@@ -127,8 +129,11 @@ function layout(o: GraphOptions, full: boolean): Layout {
   const L: Layout = { axes: [], arrows: [], ticks: [], grid: [], texts: [], fs };
   const textH = fs * 1.3;
   const textW = (s: string) => Math.max(fs * 0.6, s.length * fs * 0.6) + 2;
+  // y is where the glyphs should start; text boxes draw their text 4 units below their top edge (render.ts drawText)
   const addText = (text: string, x: number, y: number, align: "left" | "center" | "right") =>
-    L.texts.push({ text, x, y, w: textW(text), h: textH, align });
+    L.texts.push({ text, x, y: y - TEXT_PAD, w: textW(text), h: textH + TEXT_PAD, align });
+  // a number centred on a tick: its digits' middle sits at the tick (digits span about 0.72 of the font size above the baseline)
+  const midY = (py: number) => py - fs * 0.64;
 
   if (o.kind === "axes3d") {
     const ox = b.x0 + b.w * 0.3;
@@ -158,8 +163,11 @@ function layout(o: GraphOptions, full: boolean): Layout {
   const pad = Math.max(arrLen * 1.8, 10);
   const xs = Math.max(1e-6, b.x1 - ax - pad) / xMax; // page units per x unit
   const ys = Math.max(1e-6, ay - b.y0 - pad) / yMax;
-  const xEnd = xMax * xs,
-    yEnd = yMax * ys;
+  // the grid runs on past the last tick to just short of the arrowheads
+  const gx1 = b.x1 - arrLen,
+    gx0 = xNeg ? b.x0 + arrLen : ax,
+    gy0 = b.y0 + arrLen,
+    gy1 = yNeg ? b.y1 - arrLen : ay;
 
   L.axes.push({ xy: [xNeg ? b.x0 : ax, ay, b.x1, ay], closed: false });
   L.axes.push({ xy: [ax, yNeg ? b.y1 : ay, ax, b.y0], closed: false });
@@ -207,7 +215,7 @@ function layout(o: GraphOptions, full: boolean): Layout {
     for (const v of xv) {
       const px = ax + sg * v * xs;
       L.ticks.push({ xy: [px, ay - tl, px, ay + tl], closed: false });
-      L.grid.push({ xy: [px, yNeg ? ay + yEnd : ay, px, ay - yEnd], closed: false });
+      L.grid.push({ xy: [px, gy1, px, gy0], closed: false });
       const t = xfmt(sg * v);
       const w = textW(t);
       // left of the origin, keep clear of the "0" there
@@ -221,12 +229,12 @@ function layout(o: GraphOptions, full: boolean): Layout {
     for (const v of yv) {
       const py = ay - sg * v * ys;
       L.ticks.push({ xy: [ax - tl, py, ax + tl, py], closed: false });
-      L.grid.push({ xy: [xNeg ? ax - xEnd : ax, py, ax + xEnd, py], closed: false });
+      L.grid.push({ xy: [gx0, py, gx1, py], closed: false });
       // below the origin, keep clear of the "0" there
       if (yl.has(v) && (sg > 0 || v * ys >= textH * 1.5 + tl + 2)) {
         const t = fmt(sg * v);
         const w = textW(t);
-        addText(t, ax - tl - 2 - w, py - textH / 2, "right");
+        addText(t, ax - tl - 2 - w, midY(py), "right");
       }
     }
   }
@@ -275,7 +283,7 @@ export function graphItems(o: GraphOptions): Item[] {
   if (o.grid && o.kind !== "axes3d") {
     // subtle: just enough to read values off
     const gw = Math.max(0.3, Math.min(0.8, width * 0.25));
-    for (const g of L.grid) items.push(stroke(g, gw, 0.16));
+    for (const g of L.grid) items.push({ ...stroke(g, gw, 0.16), grid: true });
   }
   for (const p of L.axes) items.push(stroke(p, width));
   for (const p of L.arrows) items.push(stroke(p, width));

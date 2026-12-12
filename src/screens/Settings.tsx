@@ -89,6 +89,9 @@ export function SettingsDialog() {
               <Row label="Scribble to erase" hint="Scrub quickly back and forth over writing with a pen or pencil to erase it.">
                 <Switch on={s.scribbleErase !== false} onChange={(v) => updateSettings({ scribbleErase: v })} label="Scribble to erase" />
               </Row>
+              <Row label="Tap to undo and redo" hint="Tap the page with two fingers to undo, three fingers to redo. (Apple Pencil's own double-tap is only available to native apps, not web apps.)">
+                <Switch on={s.tapGestures !== false} onChange={(v) => updateSettings({ tapGestures: v })} label="Tap to undo and redo" />
+              </Row>
             </>
           )}
           {id === "toolbar" && <ToolbarSettings />}

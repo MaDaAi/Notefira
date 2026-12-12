@@ -15,7 +15,7 @@ import { SearchPanel, ElementsPanel, ZoomWindow, Presentation } from "./panels";
 import { AudioPanel, type AudioPanelApi } from "../audio/AudioPanel";
 import { tools, setTool, TOOL_KEYS, editorBus } from "./tools";
 import { copySelection, pasteItems, insertImageFile, freshIds, hasClip } from "./clipboard";
-import { translateItem, itemBounds, unionRect } from "../engine/geometry";
+import { translateItem, itemBounds, unionRect, isGridLine } from "../engine/geometry";
 import * as docOps from "./docOps";
 import * as actions from "../services/docActions";
 import { RecognizeDialog, FlashcardDialog, LinkDialog, CropDialog, PageTemplateDialog, VersionHistory } from "./dialogs";
@@ -177,6 +177,15 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
     if (!s || !vp?.selection) return;
     s.removeItems(vp.selection.pageId, vp.selection.ids, "Delete");
     vp.clearSelection();
+  };
+  /** A selected graph: take its grid lines away and keep the rest selected. */
+  const removeGridSel = () => {
+    if (!s || !vp?.selection) return;
+    const grid = new Set(selItems().filter(isGridLine).map((i) => i.id));
+    if (!grid.size) return;
+    const { pageId, ids } = vp.selection;
+    s.removeItems(pageId, grid, "Remove grid");
+    vp.setSelection({ pageId, ids: new Set([...ids].filter((id) => !grid.has(id))) });
   };
   const duplicateSel = () => {
     if (!s || !vp?.selection) return;
@@ -598,6 +607,12 @@ export function DocPane({ docId, active, onActivate, splitSide, toolbarLeft, too
               <button onClick={deleteSel} aria-label="Delete" title="Delete">
                 <Icon name="trash" size={18} />
               </button>
+              {selItems().some(isGridLine) && (
+                <button onClick={removeGridSel} aria-label="Remove grid" title="Remove the graph's grid">
+                  <Icon name="graphFour" size={18} />
+                  <span className="sel-quick-label">No grid</span>
+                </button>
+              )}
               <button
                 aria-label="Colour"
                 title="Colour"

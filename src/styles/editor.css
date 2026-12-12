@@ -955,3 +955,4 @@
 @media (min-width: 761px) {
   .panes:not(.split):has(.page-side) .drawing-dock { left: calc(50% + 105px); max-width: calc(100% - 230px); }
 }
+.sel-quick button:has(.sel-quick-label) { display:flex; gap:5px; padding:0 8px; font-size:13px; color:var(--c-ink); }

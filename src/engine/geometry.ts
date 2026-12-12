@@ -343,7 +343,7 @@ export function scribbleTargets(items: Item[], scribble: number[], width: number
   const n = scribble.length / 3;
   const out: Stroke[] = [];
   for (const it of items) {
-    if (it.kind !== "stroke") continue;
+    if (it.kind !== "stroke" || isGridLine(it)) continue; // a scrub over a graph never takes its grid
     if (!rectsIntersect(strokeBounds(it), area)) continue;
     let touched = false;
     for (let i = 0; i < n - 1 && !touched; i++) {
@@ -361,6 +361,11 @@ export function scribbleTargets(items: Item[], scribble: number[], width: number
     if (inside / m >= 0.5) out.push(it);
   }
   return out;
+}
+
+/** A graph's grid line (marked since 0.2.5; earlier graphs' grid lines are the faint shape strokes). */
+export function isGridLine(it: Item): boolean {
+  return it.kind === "stroke" && (!!it.grid || (!!it.shape && it.pen !== "highlighter" && (it.opacity ?? 1) < 1));
 }
 
 export type LassoSelectMode = "touch" | "enclose";

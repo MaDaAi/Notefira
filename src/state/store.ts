@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pressure: true,
   shapeHold: true,
   scribbleErase: true,
+  tapGestures: true,
   toolbar: DEFAULT_TOOLBAR,
   presets: [
     { id: "p1", tool: "pen", pen: "ballpoint", color: "#130d0c", width: 1.6 },

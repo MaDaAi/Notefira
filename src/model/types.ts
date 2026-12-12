@@ -31,6 +31,8 @@ export interface Stroke {
   /** Set on pieces left by the eraser: that end was cut, so it gets a plain round end instead of the pen's taper. */
   cutStart?: boolean;
   cutEnd?: boolean;
+  /** A graph's grid line (the eraser can be set to leave these alone; a selected graph's grid can be removed). */
+  grid?: boolean;
 }
 
 export type StrokeDash = "dashed" | "dotted";
@@ -307,6 +309,8 @@ export interface Settings {
   shapeHold: boolean;
   /** Scribble back and forth over ink with a pen to erase it. */
   scribbleErase?: boolean;
+  /** Tap the page with two fingers to undo, three to redo. */
+  tapGestures?: boolean;
   toolbar: ToolId[];
   presets: PenPreset[];
   penColors: string[];
